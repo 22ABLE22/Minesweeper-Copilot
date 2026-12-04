@@ -432,6 +432,12 @@ def print_safety_hint(board):
     entries, info = mine_hint(board, top=3)
     if info.get('error'):
         print('           算不出安全概率：%s' % info['error'])
+        src = 'config.TOTAL_MINES 填 0，按已翻开的数字估算' if not TOTAL_MINES else 'config.TOTAL_MINES'
+        print('           整盘雷数 %d（%s）｜已插旗 %d｜未翻开 %d 格'
+              % (info['total_mines'], src, info['flags'], info['unknown']))
+        if info.get('reason') == 'flag_mismatch':
+            print('           旗比雷还多只可能有两种原因：整盘雷数没填对，或旗被识别成未翻开格。')
+            print('           把 config.py 的 TOTAL_MINES 填成开局显示的雷数，这条就恢复正常了。')
         return
     if info['contradictions']:
         # 约束自相矛盾说明棋盘识别有误（常见于 6 被认成 4），概率不可信。
@@ -759,7 +765,8 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
         else:
             print('[deadlock] 没有能确定推理的格子。')
         print_safety_hint(board)
-        print('           请手动点开上面最安全的一格，然后按 B 继续，或按 Z 只点安全格。')
+        print('           请自己猜开一格（上面有概率提示就挑最安全的那个），然后按 B 继续；'
+              '或按 Z 只点安全格。')
         print('           Z 模式需要先在游戏里打开「自动标雷」，否则旗子插不上，会一直停在这里。')
         return False
     # 兜底：动作一模一样地重复，说明点了也没生效（坐标标定不对、窗口被遮挡、
