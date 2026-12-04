@@ -447,8 +447,8 @@ def print_safety_hint(board):
               % (i, r + 1, c + 1, 100.0 * prob, mark))
     pic = save_hint_image(board, entries)
     if pic:
-        print('           已把这三格框在刚才那一屏上（红=1 橙=2 蓝=3，图里不写字就是为了')
-        print('           挨在一起时也不重叠），打开下面这张图对着点，不用数格子：')
+        print('           已把这三格框在刚才那一屏上，打开下面这张图对着点，不用数格子：')
+        print('           红框=1 橙框=2 蓝框=3（图上不写字，三格挨得再近也不会重叠）')
         print('             %s' % pic)
 
 
