@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sys
+import time
 
 # TensorFlow 的启动噪音（"GPU support is not available"、oneDNN/AVX 编译提示）
 # 都是无害的，而且必须在 import keras / tensorflow 之前生效：
@@ -29,6 +30,8 @@ from .tools.collect import (PALETTE as DIGIT_COLORS, ink_profile, label_by_color
 # 仓库根目录（本文件在 <根>/minesweeper_copilot/ 下）
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL_PATH = os.path.join(ROOT_DIR, 'models', 'recognize_new.keras')
+# 盘面门禁拦下时会把当时那一屏存到这里，方便对着看「到底抓到了什么」
+SCREENSHOT_DIR = os.path.join(ROOT_DIR, 'screenshots')
 
 # 爆炸的红雷：踩中的那颗雷在界面上是红底的，出现它说明本局已经结束
 BOOM_CLASS = 10
@@ -82,8 +85,91 @@ def check_model_classes(model):
 # 获取截图：按 config 的几何抓一次屏，切成原分辨率的格子。
 # 一次抓屏只切一遍，CNN 用它缩放到 32x32，颜色复核用它按原始像素判色——
 # 两条识别路径看的是同一张图，所以复核的结论才真的独立可信。
+# 扫雷窗口的标题关键字。抓屏抓的是「屏幕上那一块矩形」，不是「游戏窗口」：
+# 只要那块区域被别的窗口盖住，抓到的就是那个窗口，后面整个流程都在把文字当格子。
+# 所以每个回合开始前先把这些关键字命中的窗口切到最前面。
+GAME_WINDOW_KEYWORDS = ('扫雷', 'minesweeper')
+
+
+def _win32():
+    """取 ctypes（仅 Windows 有用）；其它平台返回 None，让窗口相关的功能自动跳过。"""
+    try:
+        import ctypes
+        import ctypes.wintypes  # noqa: F401  —— EnumWindows 的回调签名要用到
+        return ctypes
+    except Exception:
+        return None
+
+
+def foreground_window():
+    """当前最前面那个窗口的标题；取不到（非 Windows / 无窗口）时返回 None。"""
+    ctypes = _win32()
+    if ctypes is None:
+        return None
+    try:
+        u = ctypes.windll.user32
+        h = u.GetForegroundWindow()
+        n = u.GetWindowTextLengthW(h)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(h, buf, n + 1)
+        return buf.value or None
+    except Exception:
+        return None
+
+
+def game_window():
+    """标题命中 GAME_WINDOW_KEYWORDS 的可见窗口，返回 (句柄, 标题)；没有则 (None, None)。"""
+    ctypes = _win32()
+    if ctypes is None:
+        return None, None
+    try:
+        u = ctypes.windll.user32
+        found = []
+        proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND,
+                                   ctypes.wintypes.LPARAM)
+
+        def cb(h, _l):
+            if not u.IsWindowVisible(h) or u.IsIconic(h):
+                return True
+            n = u.GetWindowTextLengthW(h)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(h, buf, n + 1)
+            if any(k.lower() in buf.value.lower() for k in GAME_WINDOW_KEYWORDS):
+                found.append((h, buf.value))
+                return False
+            return True
+
+        u.EnumWindows(proto(cb), 0)
+        return found[0] if found else (None, None)
+    except Exception:
+        return None, None
+
+
+def activate_game_window():
+    """尽力把扫雷窗口切到最前面，返回 (标题, 是否成功切过去)。
+
+    已经是前台就不动。系统只在「调用进程本来就在前台」时才允许抢前台，
+    所以这一步常常失败——失败也不要紧，下面还有盘面门禁兜底，
+    门禁会打印抓屏那一刻最前面的窗口是谁，照着提示点一下游戏即可。
+    """
+    ctypes = _win32()
+    h, title = game_window()
+    if ctypes is None or h is None:
+        return None, False
+    u = ctypes.windll.user32
+    if u.GetForegroundWindow() == h:
+        return title, True
+    try:
+        u.ShowWindow(h, 9)  # SW_RESTORE：最小化的窗口先还原
+        u.SetForegroundWindow(h)
+    except Exception:
+        pass
+    return title, u.GetForegroundWindow() == h
+
+
 def grab_cells(rows=ROWS, cols=COLS, region=BG_REGION):
     back_ground = np.array(pyautogui.screenshot(region=region))
+    _LAST_ROUND['shot'] = back_ground  # 留着原图：门禁拦下时存盘给人看
     cells = []
     for j in range(rows):
         line = []
@@ -484,6 +570,16 @@ _LAST_ROUND = {'sig': None}  # 上一轮实际执行的 (点击, 标雷) 组合�
 
 
 def game_once(duration=0.01, interval=0.01, auto_flag=False):
+    # 先把游戏切到最前面：否则抓屏抓到的是盖在上面的那个窗口
+    title, ok = activate_game_window()
+    if title is None:
+        pass  # 非 Windows 或没找到扫雷窗口，交给下面的门禁兜底
+    elif not ok and not _LAST_ROUND.get('warned'):
+        _LAST_ROUND['warned'] = True
+        print('[window] 找到「%s」，但系统不允许后台进程抢前台；' % title)
+        print('         请自己点一下游戏窗口，让它在最前面。这条只提示一次。')
+
+    _LAST_ROUND['fg'] = foreground_window()  # 记录抓屏那一刻最前面是谁，报错时用
     cells = grab_cells()  # 只抓一次屏：CNN 和颜色复核看同一张图
     board = get_cnn_board(model, cells)
 
@@ -495,7 +591,18 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
     if total and bad > total * BOARD_ANOMALY_MAX:
         print('[gate] 这一屏不像扫雷：%d/%d 格（%.1f%%）认不出类别却明显有图案。'
               % (bad, total, 100.0 * bad / total))
+        if _LAST_ROUND.get('fg'):
+            print('       抓屏那一刻最前面的窗口是「%s」。' % _LAST_ROUND['fg'])
         print('       多半是游戏窗口不在最前面，被别的窗口挡住了同一块区域。')
+        shot = _LAST_ROUND.get('shot')
+        if shot is not None:
+            try:
+                os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+                p = os.path.join(SCREENSHOT_DIR, 'gate_%s.png' % time.strftime('%H%M%S'))
+                Image.fromarray(shot).save(p)
+                print('       已把这一屏存成 %s，可以直接打开看抓到的是什么。' % p)
+            except Exception:
+                pass
         print('       请把游戏切到前台、确认那片区域显示的是棋盘，再按 B 重试。')
         return False
 
@@ -522,6 +629,8 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
                 print('           冲突占全盘 %.1f%%，这么多不可能是零星认错，'
                       '基本可以断定抓到的不是游戏画面。'
                       % (100.0 * len(conflicts) / float(ROWS * COLS)))
+                if _LAST_ROUND.get('fg'):
+                    print('           抓屏那一刻最前面的窗口是「%s」。' % _LAST_ROUND['fg'])
                 print('           游戏窗口多半不在最前面，被别的窗口挡住了同一块区域。')
                 print('           请把游戏切到前台、确认那片区域显示的是棋盘，再按 B 重试。')
             else:
