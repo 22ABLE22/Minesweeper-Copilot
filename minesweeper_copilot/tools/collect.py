@@ -123,6 +123,23 @@ def relief(cell):
     return float(tl - br)
 
 
+def structure(cell):
+    """灰度标准差：这一格内部有没有「图案」在起伏。
+
+    已翻开的空白格是一片平坦的底色，标准差很小（实时截屏实测 13~19）；
+    未翻开的格子带 3D 凸起的高光与阴影，标准差明显偏大（35~41）。
+    它只看本格内部的局部起伏，不受整屏亮度梯度影响，
+    因此比 relief（比较两块区域的绝对亮度差）稳得多。
+    """
+    a = np.asarray(cell.convert('L'), dtype=np.float32)
+    h, w = a.shape[:2]
+    m = max(2, int(round(min(h, w) * 0.15)))
+    b = a[m:h - m, m:w - m]
+    if b.size == 0:
+        return 0.0
+    return float(b.std())
+
+
 def label_by_color(cell, max_dist=48.0, margin=22.0, min_ink=14, min_cover=None):
     """按颜色判断格子类别，只返回 COLLECT_CLASSES 里的值。其余一律 None。
 

@@ -24,7 +24,7 @@ from .solver import (build_constraints, forced_safe, hint as mine_hint,
                      solve_prob as mine_prob)
 # P1 颜色复核用：label_by_color 只按笔画颜色判数字，与 CNN 完全是两条独立路径
 from .tools.collect import (PALETTE as DIGIT_COLORS, ink_profile, label_by_color,
-                             next_index, relief)
+                             next_index, relief, structure)
 
 # 仓库根目录（本文件在 <根>/minesweeper_copilot/ 下）
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,7 +45,10 @@ FLAG_MAX = 0.55   # 旗子覆盖率 0.31~0.35；红雷 0.95，被认成旗子时
 FLAG_RED_MIN = 0.08  # 旗子的红占笔画 0.15~0.17；黑地雷被认成旗子时红占比是 0.00
 MINE_MIN = 0.40   # 地雷覆盖率实测 0.58~0.64
 MINE_RED_MAX = 0.10  # 黑地雷的红占比是 0.00；红雷 0.25~0.39，被认成黑地雷时靠这条抓
-RELIEF_UP = 20.0  # 立体感：未翻开的凸格 33.8~52.9，已翻开的平格 -15.3~-9.0
+RELIEF_UP = 5.0   # 立体感：未翻开 16.5~52.9，已翻开 -17.4~-9.0；取 5 两边都留 10 以上余量
+# 盘面合理性门禁：异常格占比超过这个值就认为「抓到的不是扫雷」。
+# 正常棋盘实测 0.31%，截到聊天/编辑器窗口时 71%，3% 落在中间，两侧都很宽。
+BOARD_ANOMALY_MAX = 0.03
 
 # 已训练的 CNN（Keras 3 的 .keras 格式）。由 main() 载入，不放模块顶层，
 # 这样单独 import 本模块时不会顺带拉起 TensorFlow。
@@ -323,6 +326,29 @@ def print_safety_hint(board):
 # 贵的那道（P0）后跑：换一套完全独立的推理重算一遍，它说安全才算安全。
 
 
+def board_anomalies(board, cells):
+    """这一屏到底像不像扫雷：返回 (异常格数, 总格数)。
+
+    异常格 = 「明显有图案，却用什么办法都归不进任何一类」的格子：
+    笔画覆盖率 > 0.05（不是空白）、颜色判不出类别、灰度标准差 >= 25（确实有起伏）。
+    正常棋盘实测 6/1920 = 0.31%；截到聊天/编辑器窗口时 300 格里有 212 格（71%）。
+    3% 这条线落在两者中间，两侧都留了十倍以上余量，不会误伤正常盘面。
+    """
+    bad = 0
+    total = 0
+    for line in cells:
+        for cell in line:
+            total += 1
+            cover, _red, _dark = ink_profile(cell)
+            if cover <= 0.05:
+                continue
+            if label_by_color(cell, min_cover=INK_MIN) is not None:
+                continue
+            if structure(cell) >= 25.0:
+                bad += 1
+    return bad, total
+
+
 def verify_by_color(board, cells):
     """P1：不看神经网络，用格子的实际像素独立复核它的结论。
 
@@ -460,6 +486,19 @@ _LAST_ROUND = {'sig': None}  # 上一轮实际执行的 (点击, 标雷) 组合�
 def game_once(duration=0.01, interval=0.01, auto_flag=False):
     cells = grab_cells()  # 只抓一次屏：CNN 和颜色复核看同一张图
     board = get_cnn_board(model, cells)
+
+    # 盘面合理性门禁：抓屏抓的是「屏幕上那一块区域」，不是「游戏窗口」。
+    # 游戏一旦失去前台（切到聊天窗口后再按 B/Z 就会这样），抓到的是别的窗口，
+    # 后面的推理会把文字当成格子乱判。先花零点几秒确认这一屏是棋盘，不对就停手。
+    # 必须放在 find_boom 之前：别的窗口里的红色元素会被当成爆炸的红雷而直接退出。
+    bad, total = board_anomalies(board, cells)
+    if total and bad > total * BOARD_ANOMALY_MAX:
+        print('[gate] 这一屏不像扫雷：%d/%d 格（%.1f%%）认不出类别却明显有图案。'
+              % (bad, total, 100.0 * bad / total))
+        print('       多半是游戏窗口不在最前面，被别的窗口挡住了同一块区域。')
+        print('       请把游戏切到前台、确认那片区域显示的是棋盘，再按 B 重试。')
+        return False
+
     boom = find_boom(board)
     if boom:
         r, c = boom[0]
@@ -475,28 +514,44 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
         # 认错的那格可能正是被当成「安全」的雷，所以整轮放弃，一格都不点。
         conflicts = verify_by_color(board, cells)
         if conflicts:
-            saved = save_color_conflicts(conflicts, cells)
             print('[verify] 颜色复核发现 %d 处识别冲突，本轮不点击：' % len(conflicts))
-            for r, c, cnn, guess in conflicts[:6]:
-                if isinstance(guess, int):
-                    note = '笔画颜色说明是 %d' % guess
-                elif guess == 'blank':
-                    note = '这一格连笔画都没有，不可能是它'
-                elif guess == 'solid':
-                    note = '这一格的笔画满得像爆炸后的红雷，不是小旗'
-                elif guess == 'blot':
-                    note = '说是小旗却一点红都没有，更像黑地雷'
-                elif guess == 'red':
-                    note = '说是黑地雷，可它是红的'
-                else:
-                    note = '这一格明明有一片笔画，不可能是空白格'
-                print('           第 %2d 行第 %2d 列：CNN 认成 %d，%s'
-                      % (r + 1, c + 1, cnn, note))
-            if len(conflicts) > 6:
-                print('           ……另有 %d 处' % (len(conflicts) - 6))
+            bulk = len(conflicts) > max(12, ROWS * COLS // 100)
+            # 整屏都不对时，这些「冲突格」是别的窗口的文字，收进 samples/ 只会污染训练集
+            saved = 0 if bulk else save_color_conflicts(conflicts, cells)
+            if bulk:
+                print('           冲突占全盘 %.1f%%，这么多不可能是零星认错，'
+                      '基本可以断定抓到的不是游戏画面。'
+                      % (100.0 * len(conflicts) / float(ROWS * COLS)))
+                print('           游戏窗口多半不在最前面，被别的窗口挡住了同一块区域。')
+                print('           请把游戏切到前台、确认那片区域显示的是棋盘，再按 B 重试。')
+            else:
+                for r, c, cnn, guess in conflicts[:6]:
+                    if isinstance(guess, int):
+                        note = '笔画颜色说明是 %d' % guess
+                    elif guess == 'blank':
+                        note = '这一格连笔画都没有，不可能是它'
+                    elif guess == 'solid':
+                        note = '这一格的笔画满得像爆炸后的红雷，不是小旗'
+                    elif guess == 'blot':
+                        note = '说是小旗却一点红都没有，更像黑地雷'
+                    elif guess == 'red':
+                        note = '说是黑地雷，可它是红的'
+                    elif guess == 'flat':
+                        note = '说是还没翻开，可它平整得没有立体感，更像已翻开的空白格'
+                    elif guess == 'raised':
+                        note = '说是已翻开的空白格，可它是凸起来的，其实还没翻开'
+                    elif guess == 'ink':
+                        note = '这一格明明有一片笔画，不可能是空白格'
+                    else:
+                        note = '这一格明明有一片笔画，不可能是空白格'
+                    print('           第 %2d 行第 %2d 列：CNN 认成 %d，%s'
+                          % (r + 1, c + 1, cnn, note))
+                if len(conflicts) > 6:
+                    print('           ……另有 %d 处' % (len(conflicts) - 6))
             if saved:
                 print('           已把这 %d 格存进 samples/ 当难样本，筛完并入 data/imgs/ 可重训。' % saved)
-            print('           请手动确认这几格，或检查标定 / 窗口是否被遮挡，然后按 B 继续。')
+            if not bulk:
+                print('           请手动确认这几格，或检查标定 / 窗口是否被遮挡，然后按 B 继续。')
             return False
 
         # P0 概率复核：只放行「在所有一致解里都不是雷」的格子。
