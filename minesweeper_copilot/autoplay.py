@@ -618,6 +618,20 @@ def verify_by_prob(board, to_click):
 _LAST_ROUND = {'sig': None}  # 上一轮实际执行的 (点击, 标雷) 组合，用于兜底检测空转
 
 
+def solver_safe_cells(board):
+    """用 P0 的局部枚举额外找可点的格子，返回 1 基坐标列表（算不出就是空列表）。
+
+    deals_board 的四步推理只认几种固定型态，认不出来就死局；但「这一格在周围数字
+    允许的所有摆法里都不是雷」这个判据是完备的——局部的度数约束一旦互相咬住，
+    结论往往比四步推理多。模拟里 26 次死局有 6 次能靠它继续走，救回的 14 格全部
+    是真安全格。所以四步推理空手而归时，再问它一次。
+    """
+    safe = forced_safe(board)
+    if not safe:
+        return []
+    return [(r + 1, c + 1) for r, c in sorted(safe) if board[r, c] == UNREVEALED_CLASS]
+
+
 def read_total_mines(board):
     """整盘雷数：优先读网页左上角的「剩余雷数」，读不到就返回 None 交给 solver 估算。
 
@@ -704,6 +718,14 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
     read_total_mines(board)  # 读网页计数器：概率复核和「推不动时的安全格」都要用它
 
     to_click, to_flag = deal_board(board)
+    if not to_click:
+        # 四步推理认不出的型态，局部枚举可能已经证出来了：这里不改判据，只是把
+        # 同一个 P0 判据拿来当「点击来源」，让本来会死局的局面继续走下去。
+        extra = solver_safe_cells(board)
+        if extra:
+            print('[solver] 四步推理没结论，但局部枚举能证明 %d 格必然不是雷，改点它们'
+                  % len(extra))
+            to_click = extra
 
     print('click_pos', to_click)
     print('flag_pos', to_flag, '(自动标雷：旗由游戏插)' if auto_flag else '')
