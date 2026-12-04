@@ -21,6 +21,7 @@ from multiprocess import Pool
 from pynput.keyboard import KeyCode, Listener
 
 from .config import *  # noqa: F401,F403  —— 全项目唯一的参数入口
+from .counter import read_remaining as counter_read
 from .solver import (build_constraints, forced_safe, hint as mine_hint,
                      solve_prob as mine_prob)
 # P1 颜色复核用：label_by_color 只按笔画颜色判数字，与 CNN 完全是两条独立路径
@@ -429,15 +430,17 @@ def print_safety_hint(board):
 
     只给建议，绝不自动点击——猜错了这局就结束了，决定权留给人。
     """
-    entries, info = mine_hint(board, top=3)
+    entries, info = mine_hint(board, top=3, total_mines=_LAST_ROUND.get('total'))
     if info.get('error'):
         print('           算不出安全概率：%s' % info['error'])
-        src = 'config.TOTAL_MINES 填 0，按已翻开的数字估算' if not TOTAL_MINES else 'config.TOTAL_MINES'
+        src = (_LAST_ROUND.get('total_src')
+               or ('config.TOTAL_MINES' if TOTAL_MINES else '按已翻开的数字估算'))
         print('           整盘雷数 %d（%s）｜已插旗 %d｜未翻开 %d 格'
               % (info['total_mines'], src, info['flags'], info['unknown']))
         if info.get('reason') == 'flag_mismatch':
-            print('           旗比雷还多只可能有两种原因：整盘雷数没填对，或旗被识别成未翻开格。')
-            print('           把 config.py 的 TOTAL_MINES 填成开局显示的雷数，这条就恢复正常了。')
+            print('           旗比雷还多只可能有两种原因：整盘雷数不对，或旗被识别成未翻开格。')
+            print('           整盘雷数现在取自 %s；可让网页左上角的计数器露出来，'
+                  '或把 config.py 的 TOTAL_MINES 填成开局雷数。' % src)
         return
     if info['contradictions']:
         # 约束自相矛盾说明棋盘识别有误（常见于 6 被认成 4），概率不可信。
@@ -612,13 +615,54 @@ def verify_by_prob(board, to_click):
             safe.append((r, c))
             continue
         if probs is None:
-            probs = mine_prob(board)
+            probs = mine_prob(board, _LAST_ROUND.get('total'))
         prob = 1.0 if probs is None else float(probs[r - 1, c - 1])
         risky.append((r, c, prob))
     return safe, risky, info
 
 
 _LAST_ROUND = {'sig': None}  # 上一轮实际执行的 (点击, 标雷) 组合，用于兜底检测空转
+
+
+def read_total_mines(board):
+    """整盘雷数：优先读网页左上角的「剩余雷数」，读不到就返回 None 交给 solver 估算。
+
+    网页计数器显示的是「还有多少颗雷没被标出来」，插一面旗它就减一，所以
+        整盘雷数 = 剩余雷数 + 已经插上的旗
+    这比估算准，因为数字是游戏自己算的。填了 config.TOTAL_MINES 时以你填的为准。
+
+    读不到（窗口最小化、网页换皮肤、缩放太极端）只返回 None：推理本身不依赖整盘
+    雷数，这里只是为了「推不动时算概率」更准，所以读失败绝不该影响点击。
+    """
+    if TOTAL_MINES > 0:
+        _LAST_ROUND['total'] = TOTAL_MINES
+        _LAST_ROUND['total_src'] = 'config.TOTAL_MINES'
+        return TOTAL_MINES
+    remaining, info = counter_read()
+    if remaining is None:
+        _LAST_ROUND['total'] = None
+        _LAST_ROUND['total_src'] = '按已翻开的数字估算'
+        reason = info.get('reason') or 'unknown'
+        if _LAST_ROUND.get('counter_fail') != reason:
+            _LAST_ROUND['counter_fail'] = reason
+            print('[counter] 读不到网页上的剩余雷数（%s），本轮按已翻开的数字估算。' % reason)
+        return None
+    _LAST_ROUND['counter_fail'] = None
+    flags = int((board == FLAG_CLASS).sum())
+    total = remaining + flags
+    if total <= 0 or total >= ROWS * COLS:
+        _LAST_ROUND['total'] = None
+        _LAST_ROUND['total_src'] = '按已翻开的数字估算'
+        return None
+    _LAST_ROUND['total'] = total
+    _LAST_ROUND['total_src'] = '网页计数器（剩余 %d + 已插旗 %d）' % (remaining, flags)
+    pair = (remaining, flags)
+    if _LAST_ROUND.get('counter_pair') != pair:
+        _LAST_ROUND['counter_pair'] = pair
+        conf = ' '.join('%s@%.2f' % (d[0], d[1]) for d in info.get('digits') or [])
+        print('[counter] 网页剩余雷数 %d（%s）｜已插旗 %d｜整盘雷数 %d'
+              % (remaining, conf or '无置信度', flags, total))
+    return total
 
 
 def game_once(duration=0.01, interval=0.01, auto_flag=False):
@@ -663,6 +707,8 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
         r, c = boom[0]
         print('[boom] 第 %d 行第 %d 列识出爆炸的红雷，本局已结束，程序退出' % (r + 1, c + 1))
         sys.exit(0)
+    read_total_mines(board)  # 读网页计数器：概率复核和「推不动时的安全格」都要用它
+
     to_click, to_flag = deal_board(board)
 
     print('click_pos', to_click)
