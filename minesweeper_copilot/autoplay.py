@@ -393,16 +393,14 @@ def save_hint_image(board, entries):
     if shot is None or not entries:
         return None
     try:
-        from PIL import ImageDraw, ImageFont
+        from PIL import ImageDraw
     except Exception:
         return None
     try:
         img = Image.fromarray(shot).convert('RGB')
         draw = ImageDraw.Draw(img)
-        try:
-            font = ImageFont.truetype('arial.ttf', 22)
-        except Exception:
-            font = ImageFont.load_default()
+        # 只画框、不写字：最安全的三格常常就挨在一起，标签会互相压住，反而看不清。
+        # 名次只靠颜色区分（1 红、2 橙、3 蓝），对应关系打在终端里。
         colors = [(255, 0, 0), (255, 140, 0), (0, 140, 255)]
         for i, (r, c, prob) in enumerate(entries, 1):
             x0 = int(c * cols_size) + 2
@@ -412,11 +410,6 @@ def save_hint_image(board, entries):
             col = colors[(i - 1) % len(colors)]
             for k in range(3):  # 描三圈，格子再小也看得清
                 draw.rectangle([x0 + k, y0 + k, x1 - k, y1 - k], outline=col)
-            label = '%d  %.1f%%' % (i, 100.0 * prob)
-            tx = x0 + 1
-            ty = y0 - 26 if y0 >= 26 else y0 + 2
-            draw.rectangle([tx, ty, tx + 11 * len(label) + 4, ty + 22], fill=(0, 0, 0))
-            draw.text((tx + 3, ty + 1), label, fill=(255, 255, 255), font=font)
         os.makedirs(SCREENSHOT_DIR, exist_ok=True)
         p = os.path.join(SCREENSHOT_DIR, 'hint_%s.png' % time.strftime('%H%M%S'))
         img.save(p)
@@ -454,7 +447,8 @@ def print_safety_hint(board):
               % (i, r + 1, c + 1, 100.0 * prob, mark))
     pic = save_hint_image(board, entries)
     if pic:
-        print('           已把这三格框在刚才那一屏上，打开下面这张图对着点，不用数格子：')
+        print('           已把这三格框在刚才那一屏上（红=1 橙=2 蓝=3，图里不写字就是为了')
+        print('           挨在一起时也不重叠），打开下面这张图对着点，不用数格子：')
         print('             %s' % pic)
 
 
