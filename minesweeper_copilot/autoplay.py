@@ -382,6 +382,48 @@ def find_boom(board):
     return [(int(r), int(c)) for r, c in hits]
 
 
+def save_hint_image(board, entries):
+    """把最安全的几格框在刚抓的那一屏上，存成图片，返回路径（出错返回 None）。
+
+    只画框、绝不点击。格子坐标与 grab_cells 完全一致——第 r 行第 c 列正好是
+    区域图上 (c*cols_size, r*row_size) 开始的那一格，所以框和棋盘严丝合缝。
+    """
+    shot = _LAST_ROUND.get('shot')
+    if shot is None or not entries:
+        return None
+    try:
+        from PIL import ImageDraw, ImageFont
+    except Exception:
+        return None
+    try:
+        img = Image.fromarray(shot).convert('RGB')
+        draw = ImageDraw.Draw(img)
+        try:
+            font = ImageFont.truetype('arial.ttf', 22)
+        except Exception:
+            font = ImageFont.load_default()
+        colors = [(255, 0, 0), (255, 140, 0), (0, 140, 255)]
+        for i, (r, c, prob) in enumerate(entries, 1):
+            x0 = int(c * cols_size) + 2
+            y0 = int(r * row_size) + 2
+            x1 = int((c + 1) * cols_size) - 2
+            y1 = int((r + 1) * row_size) - 2
+            col = colors[(i - 1) % len(colors)]
+            for k in range(3):  # 描三圈，格子再小也看得清
+                draw.rectangle([x0 + k, y0 + k, x1 - k, y1 - k], outline=col)
+            label = '%d  %.1f%%' % (i, 100.0 * prob)
+            tx = x0 + 1
+            ty = y0 - 26 if y0 >= 26 else y0 + 2
+            draw.rectangle([tx, ty, tx + 11 * len(label) + 4, ty + 22], fill=(0, 0, 0))
+            draw.text((tx + 3, ty + 1), label, fill=(255, 255, 255), font=font)
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        p = os.path.join(SCREENSHOT_DIR, 'hint_%s.png' % time.strftime('%H%M%S'))
+        img.save(p)
+        return p
+    except Exception:
+        return None
+
+
 def print_safety_hint(board):
     """推不动了：算出所有未翻开格子的中雷概率，把最安全的几个列出来。
 
@@ -401,6 +443,10 @@ def print_safety_hint(board):
         mark = '（等于随便点，棋盘已无信息可用）' if prob >= 0.999 else ''
         print('             %d. 第 %2d 行第 %2d 列   中雷概率 %5.1f%% %s'
               % (i, r + 1, c + 1, 100.0 * prob, mark))
+    pic = save_hint_image(board, entries)
+    if pic:
+        print('           已把这三格框在刚才那一屏上，打开下面这张图对着点，不用数格子：')
+        print('             %s' % pic)
 
 
 # ---------------------------------------------------------------- 点击前的两道复核
