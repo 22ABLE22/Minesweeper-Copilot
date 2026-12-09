@@ -39,7 +39,8 @@ def engine_command():
     """引擎子进程的命令行：源码用 -m，打包后复用同一个 exe 的 --engine 分支。"""
     if is_frozen():
         return [sys.executable, '--engine']
-    return [sys.executable, '-m', 'minesweeper_copilot']
+    # 必须带 --engine：不带参数启动的是图形界面本身，子进程再开一个界面就会互相卡死
+    return [sys.executable, '-m', 'minesweeper_copilot', '--engine']
 
 
 def calibrate_command():
@@ -426,6 +427,9 @@ class App:
         self.log.insert('end', text, tag or ())
         self.log.see('end')
         self.log.configure(state='disabled')
+        # 引擎加载完模型、打印按键说明就意味着监听已生效，状态别一直停在「启动中」
+        if '开始监听' in text and self.engine and self.engine.poll() is None:
+            self.set_status('监听中（按 A/B/Z 操作）', 'running')
 
     def _open_path(self, path):
         try:
