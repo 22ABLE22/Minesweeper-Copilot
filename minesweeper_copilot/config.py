@@ -11,6 +11,9 @@
 
 import os
 
+from . import settings as _settings
+from .paths import app_dir, resource_path
+
 # ------------------------------------------------------------------ 棋盘区域
 # BG_REGION: 游戏棋盘在屏幕上的像素区域 (x, y, w, h)
 #   x, y : 棋盘左上角在屏幕上的坐标（要贴着第一格的左上角，不要把窗口边框算进去）
@@ -27,17 +30,6 @@ COLS = 16
 # 读不到（窗口最小化、网页换皮肤、缩放太极端）才退回「按已翻开的数字估算」，会偏。
 # 填正数则以你填的为准，适合不想让程序去抓窗口的情况。
 TOTAL_MINES = 0
-
-# 单个格子的像素尺寸（由上面三个值推导，只读，不要手改）
-row_size = BG_REGION[3] / ROWS
-cols_size = BG_REGION[2] / COLS
-
-# 自检：横竖格子尺寸必须几乎相等，否则说明 BG_REGION / ROWS / COLS 有一个填错了
-if abs(row_size - cols_size) > 0.5:
-    print(
-        '[config] 警告：格子尺寸不一致（行高 %.2fpx vs 列宽 %.2fpx），'
-        '请重新检查 BG_REGION / ROWS / COLS' % (row_size, cols_size)
-    )
 
 # ------------------------------------------------------------------ 编码表
 # 编码和解码神经网络的输出。
@@ -61,10 +53,38 @@ VERIFY_BY_COLOR = True
 #   推理给出的安全格与它对不上时，就说明有格子被认错了，本轮不点。
 VERIFY_BY_PROB = True
 
+# ------------------------------------------------------------ 用户配置覆盖
+# 图形界面和打包后的 exe 改不了这份 Python 源码，所以把可调参数放在程序目录的
+# config.json 里（源码运行时就是仓库根目录，打包后是 exe 所在目录）；有该文件时以下键优先于上面的默认值：
+#   BG_REGION / ROWS / COLS / TOTAL_MINES / VERIFY_BY_COLOR / VERIFY_BY_PROB
+# 优先级：MINESWEEPER_CONFIG 环境变量 > 程序目录 config.json > 本文件。
+# 源码开发时继续直接改本文件即可（没有 config.json 时行为与以前完全一致）。
+# 必须放在所有默认值之后，否则后面的赋值会把覆盖值又盖回去。
+_user_config = _settings.load()
+if _user_config:
+    for _key in _settings.MUTABLE_KEYS:
+        if _key in _user_config:
+            globals()[_key] = _user_config[_key]
+    print('[config] 已加载用户设置 config.json：%s' % _settings.describe(_user_config))
+
+# 单个格子的像素尺寸（由最终生效的 BG_REGION / ROWS / COLS 推导，只读，不要手改）
+row_size = BG_REGION[3] / ROWS
+cols_size = BG_REGION[2] / COLS
+
+# 自检：横竖格子尺寸必须几乎相等，否则说明 BG_REGION / ROWS / COLS 有一个填错了
+if abs(row_size - cols_size) > 0.5:
+    print(
+        '[config] 警告：格子尺寸不一致（行高 %.2fpx vs 列宽 %.2fpx），'
+        '请重新检查 BG_REGION / ROWS / COLS' % (row_size, cols_size)
+    )
+
 # ------------------------------------------------------------------ 路径
-# 全部基于仓库根目录（本文件在 <仓库根>/minesweeper_copilot/ 下）推导，
+# 用户数据目录：源码运行时是仓库根，打包后是 exe 所在目录（见 paths.py）。
 # 从任何工作目录启动都能找到这些目录。
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE_DIR = app_dir()
+
+# 随包只读资源：模型文件。打包后被解压到 _MEIPASS，源码运行时就是仓库里的 models/。
+MODELS_DIR = resource_path('models')
 
 # 训练集：每个类别一个子文件夹，文件夹名就是 net_encoder 的键（-2、-1、0..9）
 TRAIN_PATH = os.path.join(BASE_DIR, 'data', 'imgs')

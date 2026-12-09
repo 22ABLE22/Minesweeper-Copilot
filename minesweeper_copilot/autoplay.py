@@ -22,15 +22,19 @@ from pynput.keyboard import KeyCode, Listener
 
 from .config import *  # noqa: F401,F403  —— 全项目唯一的参数入口
 from .counter import read_remaining as counter_read
+# 窗口定位抽在 windowing.py：图形界面也要用，但不能 import autoplay（会拉起 TensorFlow）
+from .windowing import (GAME_WINDOW_KEYWORDS, activate_game_window,
+                        foreground_window, game_window)  # noqa: F401
 from .solver import (build_constraints, forced_safe, hint as mine_hint,
                      solve_prob as mine_prob)
 # P1 颜色复核用：label_by_color 只按笔画颜色判数字，与 CNN 完全是两条独立路径
 from .tools.collect import (PALETTE as DIGIT_COLORS, ink_profile, label_by_color,
                              next_index, relief, structure)
 
-# 仓库根目录（本文件在 <根>/minesweeper_copilot/ 下）
-ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_PATH = os.path.join(ROOT_DIR, 'models', 'recognize_new.keras')
+# 目录都来自 config：源码运行时 ROOT_DIR 是仓库根，打包后是 exe 所在目录；
+# 模型在只读资源目录 MODELS_DIR（打包后在 _MEIPASS 里）。
+ROOT_DIR = BASE_DIR
+MODEL_PATH = os.path.join(MODELS_DIR, 'recognize_new.keras')
 # 盘面门禁拦下时会把当时那一屏存到这里，方便对着看「到底抓到了什么」
 SCREENSHOT_DIR = os.path.join(ROOT_DIR, 'screenshots')
 
@@ -61,7 +65,7 @@ model = None
 # 模型必须与 config 的类别表配套。只比类数不够：删掉一个类又加回另一个，
 # 类数相同但下标全错位，模型会静默地给出错误结果。tools/train.py 会把训练时的
 # 类别表写成同名的 .classes.json，这里逐项比对。
-MODEL_CLASSES_PATH = os.path.join(ROOT_DIR, 'models', 'recognize_new.classes.json')
+MODEL_CLASSES_PATH = os.path.join(MODELS_DIR, 'recognize_new.classes.json')
 
 
 def check_model_classes(model):
@@ -86,86 +90,7 @@ def check_model_classes(model):
 # 获取截图：按 config 的几何抓一次屏，切成原分辨率的格子。
 # 一次抓屏只切一遍，CNN 用它缩放到 32x32，颜色复核用它按原始像素判色——
 # 两条识别路径看的是同一张图，所以复核的结论才真的独立可信。
-# 扫雷窗口的标题关键字。抓屏抓的是「屏幕上那一块矩形」，不是「游戏窗口」：
-# 只要那块区域被别的窗口盖住，抓到的就是那个窗口，后面整个流程都在把文字当格子。
-# 所以每个回合开始前先把这些关键字命中的窗口切到最前面。
-GAME_WINDOW_KEYWORDS = ('扫雷', 'minesweeper')
-
-
-def _win32():
-    """取 ctypes（仅 Windows 有用）；其它平台返回 None，让窗口相关的功能自动跳过。"""
-    try:
-        import ctypes
-        import ctypes.wintypes  # noqa: F401  —— EnumWindows 的回调签名要用到
-        return ctypes
-    except Exception:
-        return None
-
-
-def foreground_window():
-    """当前最前面那个窗口的标题；取不到（非 Windows / 无窗口）时返回 None。"""
-    ctypes = _win32()
-    if ctypes is None:
-        return None
-    try:
-        u = ctypes.windll.user32
-        h = u.GetForegroundWindow()
-        n = u.GetWindowTextLengthW(h)
-        buf = ctypes.create_unicode_buffer(n + 1)
-        u.GetWindowTextW(h, buf, n + 1)
-        return buf.value or None
-    except Exception:
-        return None
-
-
-def game_window():
-    """标题命中 GAME_WINDOW_KEYWORDS 的可见窗口，返回 (句柄, 标题)；没有则 (None, None)。"""
-    ctypes = _win32()
-    if ctypes is None:
-        return None, None
-    try:
-        u = ctypes.windll.user32
-        found = []
-        proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND,
-                                   ctypes.wintypes.LPARAM)
-
-        def cb(h, _l):
-            if not u.IsWindowVisible(h) or u.IsIconic(h):
-                return True
-            n = u.GetWindowTextLengthW(h)
-            buf = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(h, buf, n + 1)
-            if any(k.lower() in buf.value.lower() for k in GAME_WINDOW_KEYWORDS):
-                found.append((h, buf.value))
-                return False
-            return True
-
-        u.EnumWindows(proto(cb), 0)
-        return found[0] if found else (None, None)
-    except Exception:
-        return None, None
-
-
-def activate_game_window():
-    """尽力把扫雷窗口切到最前面，返回 (标题, 是否成功切过去)。
-
-    已经是前台就不动。系统只在「调用进程本来就在前台」时才允许抢前台，
-    所以这一步常常失败——失败也不要紧，下面还有盘面门禁兜底，
-    门禁会打印抓屏那一刻最前面的窗口是谁，照着提示点一下游戏即可。
-    """
-    ctypes = _win32()
-    h, title = game_window()
-    if ctypes is None or h is None:
-        return None, False
-    u = ctypes.windll.user32
-    if u.GetForegroundWindow() == h:
-        return title, True
-    try:
-        u.ShowWindow(h, 9)  # SW_RESTORE：最小化的窗口先还原
-        u.SetForegroundWindow(h)
-    except Exception:
-        pass
-    return title, u.GetForegroundWindow() == h
+# 窗口定位相关函数在 windowing.py，这里 import 进来供 game_once / 门禁使用。
 
 
 def grab_cells(rows=ROWS, cols=COLS, region=BG_REGION):
@@ -901,7 +826,9 @@ KEY_HELP = (
 def main():
     """加载模型、核对类别表、打印按键说明，然后进入按键监听。"""
     global model
+    print('[model] 正在加载模型：%s' % MODEL_PATH, flush=True)
     model = load_model(MODEL_PATH)
+    print('[model] 模型加载完成', flush=True)
     mismatch = check_model_classes(model)
     if mismatch:
         print('[model] %s；请用 python -m minesweeper_copilot.tools.train 重训后再运行' % mismatch)
