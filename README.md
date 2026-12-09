@@ -15,9 +15,13 @@
 ```
 Minesweeper-Copilot/
 ├── minesweeper_copilot/        # 程序包
-│   ├── __main__.py             # python -m minesweeper_copilot 的入口
-│   ├── autoplay.py             # 主程序：截图 → 识别 → 推理 → 复核 → 点击
-│   ├── config.py               # 唯一的参数入口
+│   ├── __main__.py             # 统一入口：默认图形界面，--engine / --calibrate 供打包用
+│   ├── gui.py                  # tkinter 图形界面：进程守护、设置、日志
+│   ├── autoplay.py             # 引擎：截图 → 识别 → 推理 → 复核 → 点击
+│   ├── config.py               # 默认参数入口（可被 config.json 覆盖）
+│   ├── settings.py             # config.json 的读写与校验
+│   ├── paths.py                # 源码 / PyInstaller 两种运行方式的路径解析
+│   ├── windowing.py            # 查找并激活游戏窗口
 │   ├── counter.py              # 读网页左上角的「剩余雷数」计数器
 │   ├── net.py                  # CNN 结构，只服务训练
 │   ├── solver.py               # 概率求解器，只给建议不点击
@@ -32,6 +36,9 @@ Minesweeper-Copilot/
 │   └── recognize_new.classes.json  # 训练时的类别表，用来核对配套
 ├── data/
 │   └── imgs.tar.gz             # 全部训练样本的压缩包（仓库只跟踪这一个文件）
+├── packaging/
+│   ├── launcher.py             # PyInstaller 打包入口
+│   └── MinesweeperCopilot.spec # PyInstaller 配置（onedir）
 ├── requirements.txt
 ├── README.md
 └── LICENSE
@@ -39,15 +46,18 @@ Minesweeper-Copilot/
 
 | 模块 | 作用 |
 | --- | --- |
-| `autoplay.py` | 主程序：截图 → 识别 → 推理 → **点击前复核** → 点击，并监听全局按键；加载 `models/recognize_new.keras`，复核用 `tools/collect.py` 的配色判断与 `solver.py` 的概率 |
-| `config.py` | **唯一的参数入口**：棋盘区域、行列数、雷数、类别表、各目录路径（**换屏幕或窗口必须改**） |
+| `autoplay.py` | 引擎：截图 → 识别 → 推理 → **点击前复核** → 点击，并监听全局按键；加载 `models/recognize_new.keras`，复核用 `tools/collect.py` 的配色判断与 `solver.py` 的概率 |
+| `gui.py` | 图形界面：启动/停止引擎、编辑设置、实时显示日志；引擎跑在独立子进程，界面崩了不影响它 |
+| `config.py` | **默认参数入口**：棋盘区域、行列数、雷数、类别表、各目录路径（**换屏幕或窗口必须改**）；`config.json` 存在时以它为准 |
+| `settings.py` | `config.json` 的读写与校验（只允许改棋盘区域、行列数、雷数、两道复核开关） |
+| `paths.py` / `windowing.py` | 路径解析（源码 / PyInstaller）、游戏窗口查找与激活 |
 | `counter.py` | 用 `PrintWindow` 抓游戏窗口（被遮挡也行），把网页左上角那个 3 位七段计数器读成数字：整盘雷数 = 剩余雷数 + 已插旗数。逐位置信度不够就返回 `None`，**绝不瞎猜** |
 | `net.py` | CNN 结构定义，只被 `tools/train.py` 用来建网；`autoplay.py` 直接加载模型文件，不导入它 |
 | `solver.py` | 推不动时算出每格中雷概率，只被 `autoplay.py` 调用，**只给建议不点击** |
 | `tools/train.py` | 用 `data/imgs/` 的样本训练（带数据增强），产出 `models/` 下的模型与类别表 |
 | `tools/collect.py` | 按数字颜色给格子打标签：既用于采集样本到 `samples/auto/`，`label_by_color` 也被 `autoplay.py` 当作颜色复核复用 |
 | `tools/renumber.py` | 人工筛选完样本后，把某个目录下每个类别重新连续编号 |
-| `tools/calibrate.py` | 交互式标定棋盘区域：点两角圈出范围，自相关自动推算行列数，画网格预览给人确认，最后写回 `config.py` |
+| `tools/calibrate.py` | 交互式标定棋盘区域：点两角圈出范围，自相关自动推算行列数，画网格预览给人确认，最后写回配置（`config.py` 或 `config.json`） |
 | `tools/pack_samples.py` | 把 `data/imgs/` 打包成 `data/imgs.tar.gz`，或反过来解包/清点；`tools/train.py` 缺样本时调用它的 `extract()` |
 
 整个项目只有一条数据主线：
@@ -64,7 +74,7 @@ Minesweeper-Copilot/
                                                   autoplay（+ solver.py、config.py）
 ```
 
-`config.py` 是唯一的参数入口，`net.py` 只服务训练，`solver.py` 只服务运行时的概率提示。
+`config.py`（或被 `config.json` 覆盖后的它）是唯一的参数入口，`net.py` 只服务训练，`solver.py` 只服务运行时的概率提示。
 
 ## 环境
 
@@ -77,6 +87,22 @@ conda create -n minesweeper-copilot python=3.12 -y
 conda activate minesweeper-copilot
 pip install -r requirements.txt
 ```
+
+## 打包成 exe（可选）
+
+不想装 Python 的机器可以用打包好的 exe。仓库不提交打包产物，按下面命令自己生成：
+
+```powershell
+pip install pyinstaller
+python -m PyInstaller packaging/MinesweeperCopilot.spec --noconfirm
+```
+
+产物在 `dist/MinesweeperCopilot/`，双击 `MinesweeperCopilot.exe` 就是图形界面。整个文件夹要一起拷走（TensorFlow 的库在 `_internal/` 里），不能只拷 exe。
+
+- 用 onedir 而不是 onefile：onefile 每次启动都要把几百 MB 解压到临时目录，启动慢、占内存；onedir 直接跑。
+- 模型随包：`models/recognize_new.keras` 与 `.classes.json` 打进 `_internal/models/`，不需要额外拷贝。
+- 设置文件：`config.json` 放在 exe 旁边（第一次点「保存设置」自动生成）。
+- `MinesweeperCopilot.exe --engine` 是命令行引擎，`--calibrate` 是标定工具，图形界面就是靠这两个分支工作的。
 
 ## 训练样本为什么是压缩包
 
@@ -96,7 +122,7 @@ pip install -r requirements.txt
 1. 浏览器打开 <https://www.minesweeper.cn/>，用「自定义」把行列数设成和 `config.py` 一致（仓库默认 16 行 × 16 列）；
 2. 标定棋盘区域（见下一节）；
 3. 开局先随便点一格，把棋盘展开；
-4. 运行 `python -m minesweeper_copilot`，把鼠标移到棋盘上，按键操作。
+4. 运行 `python -m minesweeper_copilot` 打开图形界面（也可以 `python -m minesweeper_copilot --engine` 只跑命令行版）。
 
 ## 一、标定棋盘区域
 
@@ -113,7 +139,7 @@ python -m minesweeper_copilot.tools.calibrate
 1. 弹出一张全屏截图，先左键点棋盘**最左上那一格的左上角**，再点**最右下那一格的右下角**。这两点围出的矩形就是 `BG_REGION`。
 2. 程序在这个矩形里用**自相关**找出格子周期，自动推算行数和列数——不用自己数。
 3. 把推出来的网格**画在截图上再弹一次**：网格线正好压在格子边界上就回车确认；明显错位就按提示输入真实行列数（例如 `30 64`），网格会立刻重画一份；两点点歪了输 `r` 重新取点。
-4. 确认后把 `BG_REGION` / `ROWS` / `COLS` 三行**直接写回 `minesweeper_copilot/config.py`**。
+4. 确认后把 `BG_REGION` / `ROWS` / `COLS` 写回配置。命令行直接跑时写回 `minesweeper_copilot/config.py`；图形界面里点「重新标定…」会带 `--json`，写进 `config.json`（优先级更高，且不用改代码）。
 
 自动推算失败时会直接让你输行列数，不会瞎猜——它在前面的检测里加了三道校验：格子必须接近正方形、推算出的周期必须和"边长 ÷ 格数"一致、自相关的峰值必须够显著。
 
@@ -123,17 +149,34 @@ python -m minesweeper_copilot.tools.calibrate
 | --- | --- |
 | `--no-preview` | 不弹网格预览，直接采信自动推算的结果 |
 | `--rows 30 --cols 64` | 跳过自动推算，用指定的行列数画预览、确认 |
-| `--no-write` | 只打印，不修改 `config.py` |
+| `--no-write` | 只打印，不写回配置 |
 | `--snap` | 只存 `screenshots/calib.png`，自己量坐标手填 |
 
 预览里红线如果变成"每两格一条"或"每半格一条"，就是把周期认成了 2 倍/半倍，直接输入真实行列数即可。
 
-`config.py` 自带自检：行高与列宽相差超过 0.5 px 会打印警告，说明 `BG_REGION` / `ROWS` / `COLS` 有一个填错了。
+配置自带自检：行高与列宽相差超过 0.5 px 会打印警告，说明 `BG_REGION` / `ROWS` / `COLS` 有一个填错了。
 
 ## 二、运行
 
+有两种用法，功能完全一样，选一种即可。
+
+### 图形界面（推荐）
+
 ```powershell
 python -m minesweeper_copilot
+```
+
+1. 在「设置」页确认棋盘区域与行列数，或点「重新标定…」；
+2. 点「开始监听」，等状态变成「监听中」（首次加载模型需要几秒）；
+3. 点一下游戏窗口让它在前台；
+4. 用「运行」页的按钮，或直接在键盘上按 A / B / Z / Q。
+
+引擎跑在独立子进程里，界面只负责启动/停止、改设置和显示日志——引擎崩了不会带崩界面，日志还留在窗口里。设置保存到 `config.json`（源码运行时在仓库根目录，打包后在 exe 旁边），优先级高于 `config.py` 里的默认值。
+
+### 命令行
+
+```powershell
+python -m minesweeper_copilot --engine
 ```
 
 把鼠标移到游戏窗口上（不要停在别的窗口，也不要点终端窗口），然后按键：
@@ -218,7 +261,7 @@ python -m minesweeper_copilot
 
 ## 三、模型文件
 
-`models/` 与 `data/` 都在仓库根目录，包内代码按 `__file__` 往上两级定位它们，从任何工作目录启动都能找到。
+`models/` 与 `data/` 的定位规则：源码运行时都在仓库根目录（`models/` 随代码一起读，`data/` 用来训练）；打包后模型在 `_internal/models/`，用户数据（`screenshots/`、`samples/`、`dir/`、`config.json`）在 exe 旁边。从任何工作目录启动都能找到。
 
 训练还会写出 `models/recognize_new.classes.json`（训练时的类别表）。`autoplay` 启动时把它和 `config.net_encoder` 逐项比对：只比类数是不够的——删掉一个类又加回另一个，类数相同但下标全部错位，模型会静默给出错误结果。两者不一致、或者文件缺失时，启动会打印一条 `[model]` 提示，此时应先重训。
 

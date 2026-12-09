@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""标定棋盘几何，并直接写回包内的 config.py。
+"""标定棋盘几何，并写回配置。
 
-config.py 是整个项目唯一的参数入口，本脚本只改其中的 BG_REGION / ROWS / COLS
-三行，其余内容原样保留。autoplay 与 tools.collect 都按这三行切格子，
+默认写回包内的 config.py（只改 BG_REGION / ROWS / COLS 三行，其余原样保留）；
+如果程序目录里已经有 config.json，或指定了 --json，则写进 config.json，
+这样打包成 exe 后也能标定。autoplay 与 tools.collect 都按这三行切格子，
 所以标定错了它们会一起错。
 
 用法（在仓库根目录执行）:
@@ -10,6 +11,7 @@ config.py 是整个项目唯一的参数入口，本脚本只改其中的 BG_REG
     python -m minesweeper_copilot.tools.calibrate --no-preview      # 不弹网格预览
     python -m minesweeper_copilot.tools.calibrate --rows 30 --cols 64
     python -m minesweeper_copilot.tools.calibrate --snap            # 只存截图，自己量坐标
+    python -m minesweeper_copilot.tools.calibrate --json            # 写 config.json（打包版用）
 
 流程:
     1. 弹出一张全屏截图，点两个点：棋盘「最左上一格的左上角」、再点
@@ -28,6 +30,8 @@ import re
 
 import numpy as np
 import pyautogui
+
+from .. import settings as settings_store
 
 # 本文件在 <根>/minesweeper_copilot/tools/ 下，config.py 在它的上一级
 CONFIG_PATH = os.path.join(
@@ -209,8 +213,29 @@ def preview(img, region, rows, cols, title=None):
 
 # ---------------------------------------------------------------- 写回配置
 
-def write_config(region, rows=None, cols=None, path=CONFIG_PATH):
-    """把标定结果写回 config.py，返回被改写后的行，方便核对。"""
+def write_config(region, rows=None, cols=None, path=CONFIG_PATH, as_json=False):
+    """把标定结果写回配置，返回被写入的行，方便核对。
+
+    as_json=True，或程序目录下已经存在 config.json 时，写入 config.json
+    （config.json 的优先级高于 config.py，否则改了源码也不会生效）。
+    """
+    if as_json or os.path.exists(settings_store.config_path()):
+        values = {'BG_REGION': region}
+        if rows:
+            values['ROWS'] = rows
+        if cols:
+            values['COLS'] = cols
+        try:
+            target = settings_store.save(values)
+        except ValueError as exc:
+            print('[calib] 保存失败：%s' % exc)
+            return []
+        print('[calib] 已写入 %s：' % target)
+        for key in ('BG_REGION', 'ROWS', 'COLS'):
+            if key in values:
+                print('    %s = %s' % (key, values[key]))
+        return ['%s = %s' % (k, values[k]) for k in values]
+
     with open(path, 'r', encoding='utf-8', newline='') as f:
         text = f.read()
 
@@ -259,7 +284,8 @@ def main():
     ap.add_argument('--rows', type=int, default=None)
     ap.add_argument('--cols', type=int, default=None)
     ap.add_argument('--snap', action='store_true')
-    ap.add_argument('--no-write', action='store_true', help='只打印，不修改 config.py')
+    ap.add_argument('--no-write', action='store_true', help='只打印，不修改配置文件')
+    ap.add_argument('--json', action='store_true', help='写入程序目录的 config.json（打包版用）')
     ap.add_argument('--no-preview', action='store_true', help='不弹网格预览，直接采信推算结果')
     ap.add_argument('--min-cell', type=int, default=MIN_CELL)
     ap.add_argument('--max-cell', type=int, default=MAX_CELL)
@@ -328,10 +354,11 @@ def main():
 
     print()
     if args.no_write:
-        print('[calib] --no-write：没有修改 config.py')
+        print('[calib] --no-write：没有修改配置文件')
         return
-    write_config(region, rows, cols)
-    print('[calib] 完成。如需撤销，用 git checkout minesweeper_copilot/config.py')
+    write_config(region, rows, cols, as_json=args.json)
+    print('[calib] 完成。源码运行时如需撤销 config.py，用 git checkout minesweeper_copilot/config.py；'
+          'config.json 直接删掉即可。')
 
 
 if __name__ == '__main__':
