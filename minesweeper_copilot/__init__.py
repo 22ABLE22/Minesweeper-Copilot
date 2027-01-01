@@ -1,4 +1,4 @@
 # -*- coding: utf-8 -*-
 """Minesweeper Copilot：截图 -> 识别 -> 确定性推理 -> 点击前复核 -> 自动点击。"""
 
-__version__ = '2.1.2'
+__version__ = '3.0.0'

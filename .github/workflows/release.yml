@@ -6,7 +6,7 @@ on:
       tag:
         description: 'Release tag to upload to'
         required: true
-        default: 'v2.1.2'
+        default: 'v3.0.0'
   push:
     tags:
       - 'v*'
@@ -56,6 +56,8 @@ jobs:
           python -m PyInstaller packaging/MinesweeperCopilot.spec --noconfirm
           if (!(Test-Path dist/MinesweeperCopilot/MinesweeperCopilot.exe)) { throw 'exe 未生成' }
           if (!(Test-Path dist/MinesweeperCopilot/_internal/models/recognize_new.keras)) { throw '模型未打包' }
+
+          if (!(Test-Path dist/MinesweeperCopilot/_internal/minesweeper_copilot/mine.ico)) { throw '图标未打包' }
 
       - name: Copy config.json next to exe
         shell: pwsh

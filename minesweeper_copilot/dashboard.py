@@ -1,6 +1,7 @@
 """Qt 控制台：只发送结构化命令，永不直接操作鼠标或键盘。"""
 from PySide6.QtCore import QRect, QSettings, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from pathlib import Path
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QPlainTextEdit,
@@ -27,18 +28,7 @@ def _label(text, role=""):
 
 
 def _icon():
-    pix = QPixmap(64, 64)
-    pix.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#186556"))
-    p.drawRoundedRect(0, 0, 64, 64, 16, 16)
-    for i in range(4):
-        p.setBrush(QColor("#f5c458" if i == 1 else "#f2f9f7"))
-        p.drawRoundedRect(12 + 22 * (i % 2), 12 + 22 * (i // 2), 18, 18, 4, 4)
-    p.end()
-    return QIcon(pix)
+    return QIcon(str(Path(__file__).with_name("mine.ico")))
 
 
 def _style(dark):

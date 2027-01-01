@@ -50,6 +50,7 @@ a = Analysis(
     pathex=[ROOT],
     binaries=runtime_binaries,
     datas=[
+        (os.path.join(ROOT, 'minesweeper_copilot', 'mine.ico'), 'minesweeper_copilot'),
         (os.path.join(ROOT, 'models', 'recognize_new.tflite'), 'models'),
         (os.path.join(ROOT, 'models', 'recognize_new.tflite.json'), 'models'),
         (os.path.join(ROOT, 'models', 'recognize_new.keras'), 'models'),
@@ -76,6 +77,7 @@ exe = EXE(
     pyz,
     a.scripts,
     [],
+    icon=os.path.join(ROOT, 'minesweeper_copilot', 'mine.ico'),
     exclude_binaries=True,
     name='MinesweeperCopilot',
     debug=False,
