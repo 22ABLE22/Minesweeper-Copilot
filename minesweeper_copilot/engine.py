@@ -55,8 +55,9 @@ def analyze(model, image, cfg, total=None, hints=True):
                      inference_ms=round((time.perf_counter()-now)*1000, 1))
         return frame
 
+    frame["anomaly_count"] = bad
     if bad > count * vision.BOARD_ANOMALY_MAX:
-        return finish("blocked", "画面不像扫雷棋盘，请检查前台窗口与标定")
+        return finish("blocked", f"画面不像扫雷棋盘（异常 {bad}/{count} 格），请检查前台窗口与标定")
     if conflicts:
         return finish("conflict", f"{len(conflicts)} 格颜色冲突或置信度不足，未操作")
     if vision.find_boom(board) or np.any(board == vision.MINE_CLASS):

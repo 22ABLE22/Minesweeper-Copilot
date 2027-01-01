@@ -20,6 +20,7 @@ MINE_CLASS = 9
 INK_MIN = 0.22    # 空块 / -2 是 0.00，旗子最低 0.31，数字最低 0.37：0.22 落在空档里
 FLAG_MIN = 0.18   # 说「这里是旗子」却连 0.18 的笔画都没有，那就不可能是旗子
 FLAG_MAX = 0.55   # 旗子覆盖率 0.31~0.35；红雷 0.95，被认成旗子时靠这条抓
+FLAG_DARK_MIN = 0.08  # 旗杆及底座；实拍旗帜暗像素占比约 0.15
 FLAG_RED_MIN = 0.08  # 旗子的红占笔画 0.15~0.17；黑地雷被认成旗子时红占比是 0.00
 MINE_MIN = 0.40   # 地雷覆盖率实测 0.58~0.64
 MINE_RED_MAX = 0.10  # 黑地雷的红占比是 0.00；红雷 0.25~0.39，被认成黑地雷时靠这条抓
@@ -103,7 +104,7 @@ def inspect_cells(model, cells, verify):
     # 异常率仍按原始格数加权，而非按不同图样计数。
     weights = np.bincount(order)
     bad = sum(int(weights[i]) for i, cell in enumerate(unique)
-              if board_anomalies(None, [[cell]])[0])
+              if board_anomalies(labels[:, i:i+1], [[cell]])[0])
     return (labels[0][index_map], confidence[0][index_map], gap[0][index_map],
             conflicts, bad, len(unique))
 
@@ -158,19 +159,17 @@ def is_win_board(board):
 
 
 def board_anomalies(board, cells):
-    """这一屏到底像不像扫雷：返回 (异常格数, 总格数)。
-
-    异常格 = 「明显有图案，却用什么办法都归不进任何一类」的格子：
-    笔画覆盖率 > 0.05（不是空白）、颜色判不出类别、灰度标准差 >= 25（确实有起伏）。
-    正常棋盘实测 6/1920 = 0.31%；截到聊天/编辑器窗口时 300 格里有 212 格（71%）。
-    3% 这条线落在两者中间，两侧都留了十倍以上余量，不会误伤正常盘面。
-    """
+    """统计无法解释的高对比图案，不能只依赖数字调色板判断旗帜。"""
     bad = 0
     total = 0
-    for line in cells:
-        for cell in line:
+    for r, line in enumerate(cells):
+        for c, cell in enumerate(line):
             total += 1
-            cover, _red, _dark = ink_profile(cell)
+            cover, red, dark = ink_profile(cell)
+            if (board is not None and board[r][c] == FLAG_CLASS
+                    and FLAG_MIN <= cover <= FLAG_MAX and red >= FLAG_RED_MIN
+                    and dark >= FLAG_DARK_MIN and relief(cell) >= RELIEF_UP):
+                continue
             if cover <= 0.05:
                 continue
             if label_by_color(cell, min_cover=INK_MIN) is not None:
