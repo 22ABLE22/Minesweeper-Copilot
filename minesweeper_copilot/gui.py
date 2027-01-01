@@ -79,6 +79,21 @@ def _popopen(cmd, console=False):
     )
 
 
+def _make_checkbutton(parent, text, variable, command=None, bold=False):
+    """创建勾选符号为对钩的复选框。
+
+    全局 ttk 主题用 clam，它的 TCheckbutton 选中时画出来像叉号；经典
+    tk.Checkbutton 在 Windows 上画的是对钩，所以所有复选框统一用它。
+    """
+    return tk.Checkbutton(
+        parent, text=text, variable=variable, command=command,
+        bg=CARD, fg=TEXT, activebackground=CARD, activeforeground=TEXT,
+        selectcolor=CARD, highlightthickness=0, bd=0,
+        font=(FONT, 11 if bold else 10, 'bold' if bold else 'normal'),
+        cursor='hand2', anchor='w', justify='left', padx=0, pady=2,
+    )
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -160,13 +175,6 @@ class App:
                   background=[('disabled', '#F4F6FA'), ('active', '#EEF4FF'),
                               ('pressed', '#DBEAFE')],
                   foreground=[('disabled', '#98A2B3'), ('active', ACCENT)])
-        style.configure('Auto.TCheckbutton', background=CARD, foreground=TEXT,
-                        font=(FONT, 11, 'bold'), padding=(0, 4))
-        style.map('Auto.TCheckbutton',
-                  background=[('active', CARD)],
-                  indicatorcolor=[('selected', ACCENT), ('!selected', '#FFFFFF')])
-        style.configure('Card.TCheckbutton', background=CARD, foreground=TEXT)
-        style.map('Card.TCheckbutton', background=[('active', CARD)])
         style.configure('TEntry', fieldbackground='#FFFFFF', bordercolor='#CBD5E1',
                         lightcolor='#CBD5E1', darkcolor='#CBD5E1', padding=5)
         style.configure('TSpinbox', fieldbackground='#FFFFFF', bordercolor='#CBD5E1',
@@ -252,9 +260,9 @@ class App:
         top.columnconfigure(0, weight=1)
         ttk.Label(top, text='操作', style='CardTitle.TLabel').grid(row=0, column=0, sticky='w')
         self.var_auto_flag = tk.BooleanVar(value=False)
-        self.auto_check = ttk.Checkbutton(
-            top, text='自动标雷', variable=self.var_auto_flag,
-            command=self._on_auto_flag_change, style='Auto.TCheckbutton')
+        self.auto_check = _make_checkbutton(
+            top, '自动标雷', self.var_auto_flag,
+            command=self._on_auto_flag_change, bold=True)
         self.auto_check.grid(row=0, column=1, sticky='e')
         ttk.Label(top, text='需同时勾选网页里的「自动标雷」；开启后程序只左键点安全格，旗帜交给游戏插。',
                   style='CardHint.TLabel', wraplength=620, justify='right').grid(
@@ -362,12 +370,10 @@ class App:
             row=0, column=0, sticky='w', pady=(0, 8))
         self.var_color = tk.BooleanVar(value=True)
         self.var_prob = tk.BooleanVar(value=True)
-        ttk.Checkbutton(inner3, text='颜色复核：点击前用笔画颜色复核 CNN（推荐开启）',
-                        variable=self.var_color, style='Card.TCheckbutton').grid(
-            row=1, column=0, sticky='w', pady=3)
-        ttk.Checkbutton(inner3, text='概率复核：点击前用局部枚举确认不是雷（推荐开启）',
-                        variable=self.var_prob, style='Card.TCheckbutton').grid(
-            row=2, column=0, sticky='w', pady=3)
+        _make_checkbutton(inner3, '颜色复核：点击前用笔画颜色复核 CNN（推荐开启）',
+                          self.var_color).grid(row=1, column=0, sticky='w', pady=3)
+        _make_checkbutton(inner3, '概率复核：点击前用局部枚举确认不是雷（推荐开启）',
+                          self.var_prob).grid(row=2, column=0, sticky='w', pady=3)
 
         # ---- 操作按钮
         card4, inner4 = self._card(body)
@@ -440,6 +446,7 @@ class App:
             '遇到复核矛盾时，本轮不点击，程序会按原命令和原自动标雷模式自动重试；'
             '连续 3 次都是矛盾才退出引擎（退出码 2，界面会提示），避免瞬时遮挡造成误中断。',
             '正常死局、抓屏门禁拦截、局面过大无法复核等情况仍会正常停手，不自动退出引擎。',
+            '本局获胜（棋盘上没有未翻开的格子）时会打印 [win] 并以退出码 0 退出引擎，不再误报死局。',
             '引擎输出实时显示在「运行」页；每次的截图证据保存在 screenshots/ 目录。',
         )
         ttk.Label(inner3, text='\n'.join('• ' + n for n in notes), style='Card.TLabel',

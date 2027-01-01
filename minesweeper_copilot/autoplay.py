@@ -325,6 +325,23 @@ def find_boom(board):
     return [(int(r), int(c)) for r, c in hits]
 
 
+def is_win_board(board):
+    """判断棋盘是否为本局获胜后的终局。
+
+    网页获胜时会把所有剩余地雷自动插旗，所有安全格已经翻开，所以棋盘上
+    不应再有未翻开格（-2）、黑雷（9）或爆炸红雷（10），并且同时存在旗子和
+    已翻开的数字/空白格。不能用计数器判断：获胜后网页会把剩余雷数重置为
+    总雷数（例如 396），看起来像还没插旗。
+    """
+    if np.any(board == UNREVEALED_CLASS):
+        return False
+    if np.any(board == BOOM_CLASS) or np.any(board == MINE_CLASS):
+        return False
+    flags = int((board == FLAG_CLASS).sum())
+    revealed = int(((board >= 0) & (board <= 6)).sum())
+    return flags > 0 and revealed > 0
+
+
 def save_hint_image(board, entries):
     """把最安全的几格框在刚抓的那一屏上，存成图片，返回路径（出错返回 None）。
 
@@ -662,6 +679,12 @@ def _play_once(duration=0.01, interval=0.01, auto_flag=False):
         r, c = boom[0]
         print('[boom] 第 %d 行第 %d 列识出爆炸的红雷，本局已结束，程序退出' % (r + 1, c + 1))
         raise EngineStop(0, 'boom')
+    if is_win_board(board):
+        flags = int((board == FLAG_CLASS).sum())
+        revealed = int(((board >= 0) & (board <= 6)).sum())
+        print('[win] 本局已获胜：棋盘上没有未翻开的格子（%d 格已翻开、%d 面旗），程序退出。'
+              % (revealed, flags))
+        raise EngineStop(0, 'win')
     read_total_mines(board)  # 读网页计数器：概率复核和「推不动时的安全格」都要用它
 
     to_click, to_flag = deal_board(board)
