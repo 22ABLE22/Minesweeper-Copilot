@@ -1,0 +1,118 @@
+name: Release Windows build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload to'
+        required: true
+        default: 'v1.0.0'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+          cache: 'pip'
+          cache-dependency-path: packaging/requirements-release.txt
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r packaging/requirements-release.txt
+
+      - name: Verify model loads
+        shell: pwsh
+        run: |
+          python -c "from keras.models import load_model; m = load_model('models/recognize_new.keras'); print('model input', m.input_shape, 'output', m.output_shape)"
+
+      - name: Build with PyInstaller
+        shell: pwsh
+        run: |
+          python -m PyInstaller packaging/MinesweeperCopilot.spec --noconfirm
+          if (!(Test-Path dist/MinesweeperCopilot/MinesweeperCopilot.exe)) { throw 'exe 未生成' }
+          if (!(Test-Path dist/MinesweeperCopilot/_internal/models/recognize_new.keras)) { throw '模型未打包' }
+
+      - name: Copy config.json next to exe
+        shell: pwsh
+        run: |
+          $cfg = [ordered]@{
+            BG_REGION = @(17, 184, 2500, 1172)
+            ROWS = 30
+            COLS = 64
+            TOTAL_MINES = 0
+            VERIFY_BY_COLOR = $true
+            VERIFY_BY_PROB = $true
+          }
+          $cfg | ConvertTo-Json | Set-Content -Path config.json -Encoding utf8
+          Copy-Item config.json dist/MinesweeperCopilot/config.json -Force
+
+      - name: Smoke test GUI selftest (non-blocking)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process -FilePath "$PWD/dist/MinesweeperCopilot/MinesweeperCopilot.exe" -ArgumentList '--selftest' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Host 'selftest timeout'; exit 1 }
+          Write-Host 'selftest exit code:' $p.ExitCode
+          Get-ChildItem "$PWD/dist/MinesweeperCopilot/screenshots" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name $_.Length }
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $ver = python -c "import minesweeper_copilot; print(minesweeper_copilot.__version__)"
+          $zipName = "MinesweeperCopilot-v$ver-win64.zip"
+          New-Item -ItemType Directory -Force release | Out-Null
+          $zipFull = Join-Path $PWD "release\$zipName"
+          $seven = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          Push-Location dist
+          if (Test-Path $seven) {
+            & $seven a -tzip -mx=5 -bso0 -bsp0 $zipFull MinesweeperCopilot
+            if ($LASTEXITCODE -ne 0) { Pop-Location; throw "7z failed: $LASTEXITCODE" }
+          } else {
+            Compress-Archive -Path MinesweeperCopilot -DestinationPath $zipFull -CompressionLevel Optimal
+          }
+          Pop-Location
+          $item = Get-Item $zipFull
+          $hash = (Get-FileHash $zipFull -Algorithm SHA256).Hash.ToLower()
+          Write-Host "ZIP: $($item.FullName) size=$($item.Length) bytes sha256=$hash"
+          "ZIP_PATH=$zipFull" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "uploading $env:ZIP_PATH to release $env:TAG"
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $env:TAG $env:ZIP_PATH --repo $env:GITHUB_REPOSITORY --title "Minesweeper Copilot $env:TAG" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload artifact backup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MinesweeperCopilot-win64
+          path: release/*.zip
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,18 @@
+# 发布打包（PyInstaller）用的固定依赖版本，和本地验证过的 conda 环境保持一致。
+# 由 GitHub Actions 的 .github/workflows/release.yml 安装；普通源码运行仍用 requirements.txt。
+tensorflow==2.21.0
+keras==3.15.1
+numpy==2.5.5
+h5py==3.14.0
+matplotlib==3.11.2
+pillow==13.0.0
+pyautogui==0.9.54
+pynput==1.8.2
+multiprocess==0.70.19
+protobuf==7.36.2
+grpcio==1.85.3
+absl-py==2.5.1
+ml-dtypes==0.7.0
+optree==0.20.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
