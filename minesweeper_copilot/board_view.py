@@ -142,7 +142,7 @@ class BoardView(QWidget):
             else:
                 parts.append("未翻开")
             if cell in self._rank:
-                parts.append(f"建议 #{self._rank[cell]}，仅供手动选择")
+                parts.append(f"建议 #{self._rank[cell]}，非确定安全格")
             p = _value(self._prob, row, col)
             parts.append("未计算概率" if p is None else f"估计中雷率 {_percent(p)}")
         elif 0 <= v <= 8:

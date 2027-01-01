@@ -109,8 +109,21 @@ def click(x, y, right):
     pyautogui.click(x=x, y=y, button="right" if right else "left", _pause=False)
 
 
+def plan_guess(frame, auto_flag):
+    """只在没有可执行的确定动作时，单独规划一次猜测。"""
+    if (frame["state"] not in ("waiting", "ready") or frame["safe"]
+            or (frame["mines"] and not auto_flag) or not frame.get("recommended")):
+        return
+    r, c = frame["recommended"][0]
+    risk = frame["probabilities"][r][c]
+    if frame["board"][r][c] != -2 or [r, c] in frame["mines"] or not 0 <= risk < 1:
+        return
+    frame.update(state="ready", guess=[r, c],
+                 message=f"自动猜测 · 第 {r+1} 行第 {c+1} 列，预计中雷率 {risk:.1%}")
+
+
 def execute(frame, image, hwnd, cancel, auto_flag):
-    """仅消费本轮内存中的证明。动作前再次核对窗口、原图及目标格。"""
+    """仅消费本轮内存中的计划。动作前再次核对窗口、原图及目标格。"""
     if frame["state"] != "ready" or cancel.is_set():
         return
     region = tuple(frame["region"])
@@ -140,7 +153,8 @@ def _batch(frame, image, hwnd, cancel, auto_flag, read_tile, recheck=None):
     rows, cols = len(frame["board"]), len(frame["board"][0])
     opened = False
     # 先标旗再打开，避免展开空白格后误点已经翻开的数字。
-    for right, targets in ((True, [] if auto_flag else frame["mines"]), (False, frame["safe"])):
+    opens = [frame["guess"]] if "guess" in frame else frame["safe"]
+    for right, targets in ((True, [] if auto_flag else frame["mines"]), (False, opens)):
         for r, c in targets:
             if cancel.is_set():
                 return
@@ -242,10 +256,12 @@ class Engine:
             if cancel.is_set():
                 return
             signature = frame["board"]
+            if action in ("step", "run") and command.get("auto_guess") is True:
+                plan_guess(frame, auto_flag)
             if action != "analyze" and frame["state"] == "ready":
                 if signature == previous:
                     frame.update(state="blocked", message="棋盘未更新，已阻止重复点击")
-                elif auto_flag and not frame["safe"]:
+                elif auto_flag and not frame["safe"] and "guess" not in frame:
                     frame.update(state="waiting", message="只有必雷格，自动标雷模式不发送右键。" + frame["message"])
                 else:
                     try:

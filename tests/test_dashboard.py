@@ -44,11 +44,14 @@ class DashboardTests(unittest.TestCase):
         return context.start()
 
     def test_actions(self):
-        self.w.auto_flag.setChecked(True)
+        self.assertTrue(self.w.auto_flag.isChecked())
+        self.assertEqual(self.w.auto_flag.text(), "自动标雷")
+        self.assertFalse(self.w.auto_guess.isChecked())
+        self.w.auto_guess.setChecked(True)
         self.w.record.setChecked(True)
         for name in ("analyze", "step", "detect", "calibrate", "pause", "stop", "run"):
             self.w.buttons[name].click()
-            self.assertEqual(self.messages[-1], dict(action=name, auto_flag=True, record=True, config=settings.load()))
+            self.assertEqual(self.messages[-1], dict(action=name, auto_flag=True, auto_guess=True, record=True, config=settings.load()))
         self.w.close()
         self.assertEqual(self.messages[-1]["action"], "shutdown")
 

@@ -238,7 +238,8 @@ class Dashboard(QMainWindow):
             for args in pair:
                 row.addWidget(action(*args))
             right.addLayout(row)
-        self.auto_flag = QCheckBox("由网页自动标雷")
+        self.auto_flag = QCheckBox("自动标雷")
+        self.auto_flag.setChecked(True)
         self.auto_flag.setToolTip("需同时开启网页的自动标雷；助手将不再右键插旗。")
         right.addWidget(self.auto_flag)
         self.record = QCheckBox("保存本局回放")
@@ -254,7 +255,13 @@ class Dashboard(QMainWindow):
         right.addLayout(row)
         right.addSpacing(6)
         right.addWidget(_label("风险提示", "section"))
-        self.advice = _label("需要猜测时只提示，不自动点击。", "muted")
+        self.auto_guess = QCheckBox("无确定安全格时自动猜一格")
+        self.auto_guess.setToolTip("执行一轮或自动扫雷时，只点推荐第 1 位。仅分析不点击。")
+        right.addWidget(self.auto_guess)
+        warning = _label("开启后会点击推荐第 1 位，可能踩雷。", "muted")
+        warning.setWordWrap(True)
+        right.addWidget(warning)
+        self.advice = _label("", "muted")
         self.advice.setWordWrap(True)
         right.addWidget(self.advice)
         self.picks = []
@@ -387,6 +394,7 @@ class Dashboard(QMainWindow):
                 self.mini.hide()
                 self.showMinimized()
         self.command.emit(dict(action=action, auto_flag=self.auto_flag.isChecked(),
+                               auto_guess=self.auto_guess.isChecked(),
                                record=self.record.isChecked(), config=dict(self.values)))
 
 

@@ -177,6 +177,51 @@ def test_low_information_board_never_auto_guesses(session):
     e.click.assert_not_called()
 
 
+def recognition(row):
+    return np.array([row]), np.ones((1, len(row))), np.ones((1, len(row)))
+
+
+@pytest.mark.parametrize("last, state", [([0, 1, -1], "won"), ([10, 1, -2], "lost"),
+                                         ([-2, 1, -2], "blocked")])
+def test_guess_then_rescan(session, last, state):
+    run, _, cfg = session
+    cfg.update(COLS=3, BG_REGION=[0, 0, 60, 20])
+    e.vision.recognize.side_effect = [recognition([-2, 1, -2]), recognition(last)]
+    assert run("run", auto_guess=True, auto_flag=True)["state"] == state
+    e.click.assert_called_once_with(10, 10, False)
+
+
+def test_guess_rank_and_read_only(session):
+    run, _, cfg = session
+    cfg.update(COLS=4, BG_REGION=[0, 0, 80, 20])
+    e.capture.return_value = Image.new("RGB", (80, 20), "gray")
+    e.vision.recognize.return_value = recognition([-2, 1, -2, -2])
+    assert run("analyze", auto_guess=True)["actions"] == []
+    f = run("step", auto_guess=True)
+    assert f["guess"] == f["recommended"][0] == [0, 3]
+    assert not f["safe"]
+    e.click.assert_called_once_with(70, 10, False)
+
+
+def test_guess_respects_flag_priority(session, monkeypatch):
+    monkeypatch.setattr(e, "aligned", lambda *_: True)
+    run, _, cfg = session
+    cfg.update(COLS=5, BG_REGION=[0, 0, 100, 20], TOTAL_MINES=2)
+    e.capture.return_value = Image.new("RGB", (100, 20), "gray")
+    e.vision.recognize.return_value = recognition([1, -2, -2, 1, -2])
+    assert run(auto_guess=True)["actions"] == [["flag", 0, 1]]
+    assert run(auto_guess=True, auto_flag=True)["actions"] == [["open", 0, 2]]
+
+
+def test_guess_never_falls_back_to_random(session, monkeypatch):
+    run, _, cfg = session
+    cfg.update(COLS=3, BG_REGION=[0, 0, 60, 20])
+    e.vision.recognize.return_value = recognition([-2, 1, -2])
+    monkeypatch.setattr(e.solver, "solve_prob", lambda *_: None)
+    assert run("run", auto_guess=True)["state"] == "waiting"
+    e.click.assert_not_called()
+
+
 def test_qt_controller_rejects_missing_listener(monkeypatch):
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

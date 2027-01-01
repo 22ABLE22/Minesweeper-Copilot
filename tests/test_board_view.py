@@ -40,7 +40,7 @@ class BoardViewTests(unittest.TestCase):
         self.assertIn("局部约束", v.describe_cell(0, 0))
         self.assertIn("冲突", v.describe_cell(0, 2))
         self.assertNotIn("中雷率", v.describe_cell(0, 2))
-        self.assertIn("手动", v.describe_cell(0, 3))
+        self.assertIn("建议 #1，非确定安全格", v.describe_cell(0, 3))
         self.assertIn("17.0%", v.describe_cell(0, 3))
         self.assertIn("98.0%", v.describe_cell(0, 3))
         self.assertNotIn("中雷率", v.describe_cell(1, 2))
