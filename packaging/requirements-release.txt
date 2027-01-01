@@ -8,7 +8,8 @@ matplotlib==3.11.2
 pillow==13.0.0
 pyautogui==0.9.54
 pynput==1.8.2
-multiprocess==0.70.19
+PySide6-Essentials==6.12.1
+ai-edge-litert==2.5.1
 protobuf==7.36.2
 grpcio==1.85.3
 absl-py==2.5.1

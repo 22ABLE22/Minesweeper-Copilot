@@ -4,5 +4,6 @@ numpy
 matplotlib
 pyautogui
 pillow
-multiprocess
+PySide6-Essentials>=6.7,<7
+ai-edge-litert==2.5.1; python_version >= '3.11' and sys_platform == 'win32'
 pynput

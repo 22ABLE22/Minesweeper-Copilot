@@ -17,4 +17,7 @@ screen*.png
 # PyInstaller 打包产物（spec 文件要入库，产物不入库）
 /build/
 /dist/
+/release_stage/
+/release/
+.pytest_cache/
 config.json

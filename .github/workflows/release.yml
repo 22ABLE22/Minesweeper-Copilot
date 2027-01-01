@@ -6,7 +6,7 @@ on:
       tag:
         description: 'Release tag to upload to'
         required: true
-        default: 'v1.0.0'
+        default: 'v2.0.0'
   push:
     tags:
       - 'v*'
@@ -35,12 +35,22 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r packaging/requirements-release.txt
 
+      - name: Offline regression tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install pytest
+          python -m pytest -q tests
+
       - name: Verify model loads
         shell: pwsh
         run: |
           python -c "from keras.models import load_model; m = load_model('models/recognize_new.keras'); print('model input', m.input_shape, 'output', m.output_shape)"
 
       - name: Build with PyInstaller
+        env:
+          MINESWEEPER_LITE_BUILD: '1'
         shell: pwsh
         run: |
           python -m PyInstaller packaging/MinesweeperCopilot.spec --noconfirm
@@ -61,13 +71,14 @@ jobs:
           $cfg | ConvertTo-Json | Set-Content -Path config.json -Encoding utf8
           Copy-Item config.json dist/MinesweeperCopilot/config.json -Force
 
-      - name: Smoke test GUI selftest (non-blocking)
+      - name: Smoke test GUI and model
         shell: pwsh
-        continue-on-error: true
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           $p = Start-Process -FilePath "$PWD/dist/MinesweeperCopilot/MinesweeperCopilot.exe" -ArgumentList '--selftest' -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Host 'selftest timeout'; exit 1 }
-          Write-Host 'selftest exit code:' $p.ExitCode
+          if ($p.ExitCode -ne 0) { throw "selftest failed: $($p.ExitCode)" }
           Get-ChildItem "$PWD/dist/MinesweeperCopilot/screenshots" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name $_.Length }
 
       - name: Package zip

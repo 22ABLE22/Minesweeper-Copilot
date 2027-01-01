@@ -298,7 +298,7 @@ def grab_window(hwnd):
 
 def read_remaining(hwnd=None):
     """读「剩余雷数」；hwnd 为 None 时自己找扫雷窗口。返回 (数值或 None, 说明)。"""
-    from .autoplay import game_window  # 延迟导入，避免循环引用
+    from .windowing import game_window  # 延迟导入，避免循环引用
     if hwnd is None:
         hwnd, _title = game_window()
     if hwnd is None:

@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
 """全局面雷概率求解器：推不动的时候，算出每个未翻开格子是雷的概率。
 
-三个入口：
-  forced_safe(board) —— 点击前复核用。返回「按周围数字一定不是雷」的格子集合：
-    挨着已翻开的 0 的格子，加上在所在分量的全部一致解里都不是雷的格子。
-    只看每格周围的数字、与整盘雷数无关，所以雷数填错也说不出假安全。
-  solve_prob(board) —— 算出每格是雷的概率，forced_safe 与 hint 都建在它上面。
-  hint(board) —— 死局时给人看。打印最安全的 3 格，然后停下等你手动点，
-    绝不自动点击。
+四个入口：
+  forced_moves(board) —— 同时证明必安全与必雷，只看局部约束，不信任整盘雷数。
+  forced_safe(board) —— 只返回前者的兼容接口。
+  solve_prob(board) —— 根据整盘雷数计算中雷概率，只供参考。
+  hint(board) —— 返回风险最低的候选格，不自动点击。
 
 棋盘状态由 autoplay.py 的 CNN 识别给出，识别错了这里算出的概率也不可信——
 hint() 的 info['contradictions'] 就是提示。
@@ -26,9 +24,7 @@ hint() 的 info['contradictions'] 就是提示。
 - solve_prob / hint 需要知道整盘雷数（用 config.TOTAL_MINES 填写；填 0 时按当前
   棋盘估算）。只用来选「点哪最安全」，雷数不准就是概率不准。forced_safe 不用它，
   复核因此不受这个值影响。
-- 棋盘识别有误（比如 6 被认成 4）时，约束之间会互相矛盾。这种情况
-  solve_prob 仍然会给数，但结论不可信——hint() 返回的 info['contradictions']
-  就是判断依据，autoplay.py 会在打印提示前先说一句「有 N 条约束互相矛盾」。
+- 如果识别或旗帜错误造成约束矛盾，不返回概率或局部结论。
 - 单个分量解数超过 CAP_SOLS 或枚举超时（SEARCH_TIME_LIMIT）时放弃（返回 None），
   不会给出错的概率；forced_safe 改用布尔前沿 DP，只看可达性不看解数，不会因
   解数过多而卡死。
@@ -73,7 +69,10 @@ def build_constraints(board):
     for r in range(rows):
         for c in range(cols):
             v = board[r, c]
-            if v <= 0 or v > 8:
+            if v in (UNK, FLAG):
+                continue
+            if v not in range(9):
+                contradictions += 1
                 continue
             cells, f = [], 0
             for nr, nc in neighbours(r, c, rows, cols):
@@ -88,10 +87,8 @@ def build_constraints(board):
                     contradictions += 1
                 continue
             if need < 0 or need > len(cells):
-                # 满足不了的约束通常是识别出错。夹到可行区间继续算，
-                # 比整盘放弃更有用，但 contradictions 会记下来。
                 contradictions += 1
-                need = min(max(need, 0), len(cells))
+                continue
             cons.append((cells, need))
     unknown = [(r, c) for r in range(rows) for c in range(cols) if board[r, c] == UNK]
     return cons, unknown, contradictions
@@ -133,7 +130,7 @@ def split_components(cons):
 def enum_component(cells, cons, cids, deadline=None):
     """枚举一个分量的全部一致解。
 
-    返回 (dist, cellmine) 或 (None, None)。
+    返回 (dist, cellmine)，无解时 dist 为空，超出资源限制时返回 (None, None)。
     dist[k] = 用掉 k 颗雷的解法数；cellmine[j][k] = 格子 j 在 k 雷解里是雷的次数。
     deadline 为 time.monotonic() 的时刻，超过就放弃（返回 None）；None 表示不限时。
     """
@@ -191,8 +188,11 @@ def enum_component(cells, cons, cids, deadline=None):
             if state['overflow'] or state['timeout']:
                 return
 
-    dfs(0, 0)
-    if state['overflow'] or state['timeout'] or not dist:
+    try:
+        dfs(0, 0)
+    except RecursionError:
+        return None, None
+    if state['overflow'] or state['timeout']:
         return None, None
     return dist, cellmine
 
@@ -357,47 +357,30 @@ def _frontier_safe(cells, cons, cids, deadline):
     return safe, mine
 
 
-def forced_safe(board):
-    """返回「所有局部一致解里都不是雷」的格子集合，算不出时返回 None。
+def forced_moves(board):
+    """按局部约束返回零基 (必安全格集合, 必雷格集合)，矛盾或超限返回 None。
 
-    autoplay.py 的点击前复核就靠这个：它只看每格周围的数字，不碰整盘雷数，
-    所以 config.TOTAL_MINES 填错也不会把地雷说成安全——雷数填错只会让整盘
-    无解，不会让某一格从「可能是雷」变成「必然安全」。
-
-    判定过程和 split_components / enum_component 完全一致：某个格子在它所在
-    分量的每一个一致解里都是 0，它才进这个集合。deal_board 的四步推理给出的
-    正是这类结论，所以正确识别时 to_click 一定是它的子集；若 deal_board 说
-    安全的格不在这里，说明数字被认错了，调用方应当停手。
-
-    返回 None 表示有分量解数超上限，放弃判断（宁可不说，也不瞎说）。
+    0 与 1..8 共用约束；未被任何数字约束的未知格不作判断。
+    已插旗视为雷。整盘总雷数即使错误，也不会影响这里的判断。
     """
-    cons, unknown, _ = build_constraints(board)
-    if not unknown:
-        return set()
-    safe = set()
-    # 只看约束分量会漏掉一类格子：挨着「已翻开的 0」的未翻开格。0 表示周围一格雷
-    # 都没有，所以它的邻居必然安全——即使这一格不挨着任何正数、不在任何约束里。
-    # 第一、二步推理（`deal_board` 的第 3 步）给出的正是这类结论，漏掉会误拦。
-    rows, cols = board.shape
-    for r in range(rows):
-        for c in range(cols):
-            if board[r, c] != UNK:
-                continue
-            for dr in (-1, 0, 1):
-                for dc in (-1, 0, 1):
-                    rr, cc = r + dr, c + dc
-                    if (dr or dc) and 0 <= rr < rows and 0 <= cc < cols and board[rr, cc] == 0:
-                        safe.add((r, c))
-    if not cons:
-        return safe  # 一条约束都没有，只剩「挨着 0」这一条结论
+    cons, _, contradictions = build_constraints(board)
+    if contradictions:
+        return None
+    safe, mines = set(), set()
     deadline = time.monotonic() + DP_TIME_LIMIT
     for cells, cids in split_components(cons):
-        comp_safe, _ = _frontier_safe(cells, cons, cids, deadline)
-        if comp_safe is None:
+        comp_safe, comp_mines = _frontier_safe(cells, cons, cids, deadline)
+        if comp_safe is None or time.monotonic() > deadline:
             return None
-        for j in comp_safe:
-            safe.add(cells[j])
-    return safe
+        safe.update(cells[j] for j in comp_safe)
+        mines.update(cells[j] for j in comp_mines)
+    return safe, mines
+
+
+def forced_safe(board):
+    """兼容原安全格接口，矛盾或超限返回 None。"""
+    moves = forced_moves(board)
+    return None if moves is None else moves[0]
 
 
 def estimate_total_mines(board):
@@ -430,6 +413,10 @@ def solve_prob(board, total_mines=None, info=None):
     cons, unknown, contradictions = build_constraints(board)
     if info is not None:
         info['contradictions'] = contradictions
+    if contradictions:
+        if info is not None:
+            info['reason'] = 'infeasible'
+        return None
     if not unknown:
         if info is not None:
             info['reason'] = 'no_unknown'
@@ -463,9 +450,9 @@ def solve_prob(board, total_mines=None, info=None):
     deadline = time.monotonic() + SEARCH_TIME_LIMIT
     for cells, cids in comps:
         dist, cellmine = enum_component(cells, cons, cids, deadline=deadline)
-        if dist is None:
+        if not dist:
             if info is not None:
-                info['reason'] = 'too_hard'
+                info['reason'] = 'too_hard' if dist is None else 'infeasible'
             return None
         parts.append((cells, dist, cellmine))
 
@@ -509,6 +496,8 @@ def solve_prob(board, total_mines=None, info=None):
         if lw is not None:
             terms.append(lv + lw)
     if not terms:
+        if info is not None:
+            info['reason'] = 'infeasible'
         return None
     logZ = terms[0]
     for t in terms[1:]:
@@ -537,10 +526,9 @@ def solve_prob(board, total_mines=None, info=None):
                     v = math.log(c) + tail[k]
                     num = v if num is None else _logadd(num, v)
             if num is None:
-                # 这一格在分量里可能是雷，却和整盘雷数配不上任何一个解：无解。
-                if info is not None:
-                    info['reason'] = 'infeasible'
-                return None
+                # 全局分母非零，但所有含该格为雷的解都被总雷数排除。
+                p[cell] = 0.0
+                continue
             p[cell] = min(1.0, max(0.0, math.exp(min(0.0, num - logZ))))
 
     if nh:

@@ -14,7 +14,10 @@ onedir 而不是 onefile：TensorFlow 体量大，onefile 每次启动都要解�
 import os
 import sys
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
 ROOT = os.path.dirname(SPECPATH)
+LITE = os.getenv('MINESWEEPER_LITE_BUILD') == '1'
 
 # conda 把运行时 DLL 放在 Library/bin，而不是和 python.exe 同级；PyInstaller
 # 分析扩展模块时能找到这些 .pyd，却不会顺着依赖把 Library/bin 里的 DLL 收进来。
@@ -35,7 +38,7 @@ RUNTIME_DLLS = [
 # 普通 python.org 安装（比如 GitHub Actions 的 windows runner）没有 conda 的
 # Library/bin；tkinter/ssl/sqlite 等 DLL 由 PyInstaller 自动收集，这里只补充
 # 真正存在的 conda 运行时文件，缺什么就跳过。
-runtime_binaries = []
+runtime_binaries = collect_dynamic_libs('ai_edge_litert')
 if os.path.isdir(CONDA_BIN):
     for _name in RUNTIME_DLLS:
         _path = os.path.join(CONDA_BIN, _name)
@@ -47,6 +50,8 @@ a = Analysis(
     pathex=[ROOT],
     binaries=runtime_binaries,
     datas=[
+        (os.path.join(ROOT, 'models', 'recognize_new.tflite'), 'models'),
+        (os.path.join(ROOT, 'models', 'recognize_new.tflite.json'), 'models'),
         (os.path.join(ROOT, 'models', 'recognize_new.keras'), 'models'),
         (os.path.join(ROOT, 'models', 'recognize_new.classes.json'), 'models'),
     ],
@@ -59,9 +64,9 @@ a = Analysis(
         'pynput.mouse._win32',
     ],
     hookspath=[],
-    hooksconfig={},
+    hooksconfig={'matplotlib': {'backends': ['QtAgg']}},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['tensorflow', 'keras', 'tensorboard', 'scipy', 'pandas', 'IPython', 'torch', 'jax'] if LITE else [],
     noarchive=False,
     optimize=0,
 )

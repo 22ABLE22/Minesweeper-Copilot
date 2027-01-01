@@ -4,8 +4,8 @@
 用法：
     python -m minesweeper_copilot                # 启动图形界面（默认）
     python -m minesweeper_copilot --gui          # 同上，显式指定
-    python -m minesweeper_copilot --engine       # 只跑命令行引擎（打包后由界面调用）
-    python -m minesweeper_copilot --calibrate    # 打开标定工具（打包后由界面调用）
+    python -m minesweeper_copilot --engine       # 运行命令行快捷键引擎
+    python -m minesweeper_copilot --calibrate    # 打开独立标定工具
 
 命令行版的原用法保持不变：--engine 等同于原来的 python -m minesweeper_copilot。
 """
@@ -29,6 +29,8 @@ def _force_utf8_stdio():
 
 
 def main(argv=None):
+    import multiprocessing
+    multiprocessing.freeze_support()
     _force_utf8_stdio()
     args = list(sys.argv[1:] if argv is None else argv)
 
@@ -46,8 +48,8 @@ def main(argv=None):
 
     sys.argv = [sys.argv[0]] + [a for a in args if a != '--gui']
     from .gui import main as gui_main
-    return gui_main()
+    return gui_main(args)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
