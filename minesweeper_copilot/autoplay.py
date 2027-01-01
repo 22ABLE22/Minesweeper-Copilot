@@ -58,6 +58,23 @@ RELIEF_UP = 5.0   # 立体感：未翻开 16.5~52.9，已翻开 -17.4~-9.0；取
 # 正常棋盘实测 0.31%，截到聊天/编辑器窗口时 71%，3% 落在中间，两侧都很宽。
 BOARD_ANOMALY_MAX = 0.03
 
+# 复核矛盾（颜色冲突 / 约束自相矛盾 / 独立复核对不上）时的自动重试策略：
+# 不立刻停手，而是按「原命令 + 原来的自动标雷模式」重新抓屏再试；
+# 连续 CONTRADICTION_MAX_ATTEMPTS 次都是矛盾才退出引擎，避免瞬时遮挡造成的误中断。
+CONTRADICTION_MAX_ATTEMPTS = 3
+CONTRADICTION_RETRY_DELAY = 0.3  # 秒；给界面刷新 / 遮挡物消失留一点时间
+EXIT_CODE_CONTRADICTION = 2  # 连续矛盾退出引擎时的进程退出码（GUI 据此给出提示）
+
+
+class EngineStop(Exception):
+    """请求优雅地退出引擎：结束按键监听，并按 code 作为进程退出码。"""
+
+    def __init__(self, code=0, reason=''):
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+
+
 # 已训练的 CNN（Keras 3 的 .keras 格式）。由 main() 载入，不放模块顶层，
 # 这样单独 import 本模块时不会顺带拉起 TensorFlow。
 model = None
@@ -598,7 +615,12 @@ def read_total_mines(board):
     return total
 
 
-def game_once(duration=0.01, interval=0.01, auto_flag=False):
+def _play_once(duration=0.01, interval=0.01, auto_flag=False):
+    """执行一次「抓屏 → 识别 → 复核 → 点击」。
+
+    返回 'continue'（本轮有动作，可以继续下一轮）、'stop'（正常停手）、
+    'contra'（复核发现矛盾，一格都没点，可以按原命令重试）。
+    """
     # 先把游戏切到最前面：否则抓屏抓到的是盖在上面的那个窗口
     title, ok = activate_game_window()
     if title is None:
@@ -632,14 +654,14 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
                 print('       已把这一屏存成 %s，可以直接打开看抓到的是什么。' % p)
             except Exception:
                 pass
-        print('       请把游戏切到前台、确认那片区域显示的是棋盘，再按 B 重试。')
-        return False
+        print('       请把游戏切到前台、确认那片区域显示的是棋盘，再按 B 重试（自动标雷模式按 Z）。')
+        return 'stop'
 
     boom = find_boom(board)
     if boom:
         r, c = boom[0]
         print('[boom] 第 %d 行第 %d 列识出爆炸的红雷，本局已结束，程序退出' % (r + 1, c + 1))
-        sys.exit(0)
+        raise EngineStop(0, 'boom')
     read_total_mines(board)  # 读网页计数器：概率复核和「推不动时的安全格」都要用它
 
     to_click, to_flag = deal_board(board)
@@ -671,7 +693,7 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
                 if _LAST_ROUND.get('fg'):
                     print('           抓屏那一刻最前面的窗口是「%s」。' % _LAST_ROUND['fg'])
                 print('           游戏窗口多半不在最前面，被别的窗口挡住了同一块区域。')
-                print('           请把游戏切到前台、确认那片区域显示的是棋盘，再按 B 重试。')
+                print('           请把游戏切到前台、确认那片区域显示的是棋盘（程序会按原命令自动重试）。')
             else:
                 for r, c, cnn, guess in conflicts[:6]:
                     if isinstance(guess, int):
@@ -699,21 +721,21 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
             if saved:
                 print('           已把这 %d 格存进 samples/ 当难样本，筛完并入 data/imgs/ 可重训。' % saved)
             if not bulk:
-                print('           请手动确认这几格，或检查标定 / 窗口是否被遮挡，然后按 B 继续。')
-            return False
+                print('           请手动确认这几格，或检查标定 / 窗口是否被遮挡（程序会按原命令自动重试）。')
+            return 'contra'
 
         # P0 概率复核：只放行「在所有一致解里都不是雷」的格子。
         safe, risky, pinfo = verify_by_prob(board, to_click)
         if pinfo['reason'] == 'contra':
             print('[verify] 棋盘约束自相矛盾 %d 处，说明有格子被认错，本轮不点击。'
                   % pinfo['contradictions'])
-            print('         请手动核对棋盘后按 B 继续；若反复出现，检查标定与窗口缩放。')
+            print('         程序会按原命令自动重试；若反复出现，请核对棋盘并检查标定与窗口缩放。')
             print_safety_hint(board)
-            return False
+            return 'contra'
         if pinfo['reason'] == 'too_hard':
             print('[verify] 局面太大（局部解数超上限），无法确认安全，本轮不点击。')
             print('         可以直接按 B 跳过复核（改 config.VERIFY_BY_PROB = False），但会失去这层保险。')
-            return False
+            return 'stop'
         if risky:
             print('[verify] 独立复核拦下 %d 格（推理说是安全，但按周围数字推不出这个结论）：'
                   % len(risky))
@@ -726,7 +748,7 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
                 print('         没有一格能这样确认，本轮不点击。')
                 print('         这说明推理和局部约束对不上，多半是格子被认错了，请看一眼棋盘。')
                 print_safety_hint(board)
-                return False
+                return 'contra'
             to_click = safe
 
     for lc in sorted(to_click):
@@ -754,8 +776,8 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
         print_safety_hint(board)
         print('           请自己猜开一格（上面有概率提示就挑最安全的那个），然后按 B 继续；'
               '或按 Z 只点安全格。')
-        print('           Z 模式需要先在游戏里打开「自动标雷」，否则旗子插不上，会一直停在这里。')
-        return False
+        print('           Z/X 自动标雷模式需要先在游戏里打开「自动标雷」，否则旗子插不上，会一直停在这里。')
+        return 'stop'
     # 兜底：动作一模一样地重复，说明点了也没生效（坐标标定不对、窗口被遮挡、
     # 或游戏已经结束）。再跑下去就是无限循环，停住让人看一眼。
     if repeated:
@@ -763,63 +785,114 @@ def game_once(duration=0.01, interval=0.01, auto_flag=False):
         print('        常见原因：标定坐标与实际棋盘不符、游戏窗口被别的窗口挡住、本局已经结束。')
         print('        请先跑 python -m minesweeper_copilot.tools.calibrate 重新标定，'
               '或手动点开一格后按 B 继续。')
-        return False
-    return True
+        return 'stop'
+    return 'continue'
+
+
+def game_once(duration=0.01, interval=0.01, auto_flag=False):
+    """执行一轮；遇到复核矛盾时保持原命令与自动标雷模式自动重试。
+
+    每次调用期间连续 CONTRADICTION_MAX_ATTEMPTS 次复核都是矛盾（一格都没点）时，
+    才抛 EngineStop 退出引擎；重试成功则继续当前命令（单步就是完成这一次，
+    连续就是回到 game_all 的循环里继续走）。任何一次正常停手都会结束本次命令，
+    不会把非矛盾的情况误算进「连续矛盾」次数。
+    """
+    contradictions = 0
+    mode = '自动标雷模式' if auto_flag else '普通模式'
+    while True:
+        result = _play_once(duration=duration, interval=interval, auto_flag=auto_flag)
+        if result != 'contra':
+            return result == 'continue'
+        contradictions += 1
+        if contradictions >= CONTRADICTION_MAX_ATTEMPTS:
+            print('[contra] 连续 %d 次复核都是矛盾，均已停止点击；退出引擎。' % contradictions)
+            print('         请核对棋盘、窗口是否被遮挡及标定区域后，再重新开始监听。')
+            raise EngineStop(EXIT_CODE_CONTRADICTION, 'consecutive contradictions')
+        print('[retry] 复核出现矛盾（连续第 %d/%d 次），本轮不点击；'
+              '%.1f 秒后保持原命令重试（%s）。'
+              % (contradictions, CONTRADICTION_MAX_ATTEMPTS,
+                 CONTRADICTION_RETRY_DELAY, mode))
+        time.sleep(CONTRADICTION_RETRY_DELAY)
 
 
 def game_all(auto_flag=False):
     _LAST_ROUND['sig'] = None  # 每次按 B/Z 都是一次新的连续执行，重复检测从零开始
     while game_once(auto_flag=auto_flag):
         pass
-    print('[done] 已停止。猜完一步后按 B 继续（自动标雷模式按 Z）。')
+    if auto_flag:
+        print('[done] 已停止。猜完一步后按 Z 继续（单步自动标雷按 X，普通模式按 B）。')
+    else:
+        print('[done] 已停止。猜完一步后按 B 继续（自动标雷模式按 Z）。')
+
+
+# 连续矛盾退出时由 on_press 设置，start_listen 结束后由 main 作为进程退出码退出。
+_ENGINE_EXIT_CODE = 0
 
 
 def on_press(key):
     # print(key,str(key))
+    global _ENGINE_EXIT_CODE
     if isinstance(key, KeyCode):
-        if key.char == 'a':
-            game_once()
+        ch = key.char
+        try:
+            if ch == 'a':
+                game_once(auto_flag=False)
 
-        elif key.char == 'b':
-            game_all(auto_flag=False)
+            elif ch == 'x':  # 单步 + 自动标雷模式（只左键点安全格，旗由游戏自己插）
+                game_once(auto_flag=True)
 
-        elif key.char == 'z':  # 自动标雷模式：只左键点安全格，旗由游戏自己插
-            game_all(auto_flag=True)
+            elif ch == 'b':
+                game_all(auto_flag=False)
 
-        elif key.char == 'r':
-            record_board(model, path=RECORD_PATH)
+            elif ch == 'z':  # 连续 + 自动标雷模式：只左键点安全格，旗由游戏自己插
+                game_all(auto_flag=True)
 
-        elif key.char == 's':  # 显示识别结果
-            pool = Pool(1)
-            pool.apply_async(show_recognized, args=(get_cnn_board(model),))
-            pool.close()
-            pool.join()
+            elif ch == 'r':
+                record_board(model, path=RECORD_PATH)
 
-        elif key.char == 'c':  # 显示截图结果
-            pool = Pool(1)
-            pool.apply_async(show_screen_shoot)
-            pool.close()
-            pool.join()
+            elif ch == 's':  # 显示识别结果
+                pool = Pool(1)
+                pool.apply_async(show_recognized, args=(get_cnn_board(model),))
+                pool.close()
+                pool.join()
 
-        elif key.char == 'q':
+            elif ch == 'c':  # 显示截图结果
+                pool = Pool(1)
+                pool.apply_async(show_screen_shoot)
+                pool.close()
+                pool.join()
+
+            elif ch == 'q':
+                return False
+        except EngineStop as exc:
+            # 连续矛盾等需要退出引擎的情况：让 pynput 正常结束监听，再在 main 里按退出码退出。
+            # 不在回调里直接 sys.exit，是因为 SystemExit 不会被 pynput 的异常包装捕获。
+            _ENGINE_EXIT_CODE = exc.code
+            if exc.reason == 'boom':
+                _ENGINE_EXIT_CODE = 0
             return False
 
 
 def start_listen():
+    global _ENGINE_EXIT_CODE
+    _ENGINE_EXIT_CODE = 0
     with Listener(on_press=on_press) as listener:
         listener.join()
+    return _ENGINE_EXIT_CODE
 
 
 KEY_HELP = (
-    '开始监听,按 A 键截图并执行脚本一次,\n'
-    '按 B 键截图并执行脚本直到无法推理,\n'
+    '开始监听,按 A 键截图并执行脚本一次（普通模式）,\n'
+    '按 X 键截图并执行脚本一次（自动标雷模式，需先在游戏里打开该选项）,\n'
+    '按 B 键截图并执行脚本直到无法推理（普通模式）,\n'
     '按 Z 键同上，但用「自动标雷」模式（需先在游戏里打开该选项）,\n'
     '按 C 键截图并显示截图结果,\n'
     '按 S 键截图并显示预测结果,\n'
     '按 R 键截图并保存截图到文件夹,\n'
     '按 Q 键退出,\n'
-    '注：1.如果鼠标失去控制，快速移动鼠标，将鼠标移出屏幕左上角会强制退出程序\n'
-    '2.显示截图结果和预测结果与主线程冲突，需要开启新进程，响应会比较慢'
+    '注：1.遇到颜色冲突/约束矛盾时会按原命令自动重试，连续 3 次矛盾才退出引擎\n'
+    '2.如果鼠标失去控制，快速移动鼠标，将鼠标移出屏幕左上角会强制退出程序\n'
+    '3.显示截图结果和预测结果与主线程冲突，需要开启新进程，响应会比较慢'
 )
 
 
@@ -833,7 +906,9 @@ def main():
     if mismatch:
         print('[model] %s；请用 python -m minesweeper_copilot.tools.train 重训后再运行' % mismatch)
     print(KEY_HELP)
-    start_listen()
+    code = start_listen()
+    if code:
+        sys.exit(code)
 
 
 if __name__ == '__main__':
