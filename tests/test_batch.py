@@ -44,13 +44,13 @@ def test_chain_expansion_stays_in_batch(monkeypatch):
     assert local.grab.call_count == 3
 
 
-def test_unexpected_change_stops(monkeypatch):
+def test_unexpected_change_discards_remaining_targets(monkeypatch):
     frame = dict(board=[[-2]*3],safe=[[0,0],[0,1],[0,2]],mines=[],region=[0,0,60,20],actions=[])
     monkeypatch.setattr(e.windowing,"require_target",Mock(return_value=9))
     monkeypatch.setattr(e,"click",Mock())
-    with pytest.raises(RuntimeError,match="目标格异常变化"):
-        e._batch(frame,Image.new("RGB",(60,20)),9,threading.Event(),False,
-                 lambda _:Image.new("RGB",(20,20),"red"))
+    e._batch(frame,Image.new("RGB",(60,20)),9,threading.Event(),False,
+             lambda _:Image.new("RGB",(20,20),"red"))
+    assert frame["refresh_at"] == [0,1]
     assert e.click.call_count == 1
 
 
@@ -102,8 +102,8 @@ def test_auto_flag_after_first_click(monkeypatch, change):
         e._batch(frame, image, 9, threading.Event(), True,
                  lambda box: changed if box[0] == 59 else tile)
     if change in ("flag", "overlay", "center"):
-        with pytest.raises(RuntimeError, match="目标格异常变化"):
-            process()
+        process()
+        assert frame["refresh_at"] == [0,1]
         assert e.click.call_count == 1
     else:
         process()
@@ -130,14 +130,57 @@ def test_auto_recheck(monkeypatch, result):
     monkeypatch.setattr(e, "click", Mock())
     def process():
         e._batch(frame, image, 9, cancel, True, local, fallback)
+    process()
     if result == "blocked":
-        with pytest.raises(RuntimeError, match="第 1 行、第 2 列"):
-            process()
-    else:
-        process()
+        assert frame["refresh_at"] == [0,1]
     if result == "cancel":
         fallback.assert_not_called()
     else:
         fallback.assert_called_once_with((59,183,39,39))
     assert e.click.call_count == (2 if result == "same" else 1)
     assert bool(frame.get("skipped_open")) == (result == "open")
+
+
+@pytest.mark.parametrize("mode, progress", [("run", True), ("run", False), ("step", True)])
+def test_changed_target_discards_batch_and_replans(monkeypatch, mode, progress):
+    import mss.windows
+    from contextlib import nullcontext
+    region = [20, 183, 2500, 1172]
+    cfg = dict(BG_REGION=region, ROWS=30, COLS=64, TOTAL_MINES=396,
+               VERIFY_BY_COLOR=True, VERIFY_BY_PROB=True)
+    image = Image.new("RGB", (2500, 1172), "gray")
+    def screen(box):
+        return image if tuple(box) == tuple(region) else Image.new("RGB", box[2:], "red")
+    def grab(box):
+        x, y, r, b = box
+        value = 192 if x in (59, 98) else 128
+        pixel = bytes((0, 0, 255, 0)) if (x,y) == (488,534) else bytes([value]*4)
+        return Mock(size=(r-x,b-y), bgra=pixel*((r-x)*(b-y)))
+    first = [[0,c] for c in range(17)] + [[9,12],[9,13]]
+    def frame(targets, changed=False):
+        board = [[-2]*64 for _ in range(30)]
+        if changed:
+            board[0][0] = 1
+        return dict(state="ready", message="ok", board=board, safe=targets, mines=[],
+                    actions=[], region=region)
+    analyze = Mock(side_effect=[frame(first), frame([[2,3]], progress),
+                                dict(state="won", board=[], message="ok", actions=[])])
+    monkeypatch.setattr(e, "analyze", analyze)
+    monkeypatch.setattr(e, "capture", screen)
+    monkeypatch.setattr(e, "aligned", lambda *_: True)
+    monkeypatch.setattr(e.windowing, "require_target", Mock(return_value=9))
+    monkeypatch.setattr(mss.windows, "MSS", lambda: nullcontext(Mock(grab=grab)))
+    monkeypatch.setattr(e, "click", Mock())
+    engine = e.Engine()
+    engine.model = object()
+    events = []
+    engine.run(dict(action=mode, config=cfg, auto_flag=True), threading.Event(), events.append)
+    assert events[0]["refresh_at"] == [9,12]
+    assert len(events[0]["actions"]) == 15 and len(events[0]["skipped_open"]) == 2
+    if mode == "step":
+        assert analyze.call_count == 1 and e.click.call_count == 15
+    elif progress:
+        assert events[-1]["state"] == "won" and e.click.call_count == 16
+        assert events[1]["actions"] == [["open",2,3]]
+    else:
+        assert events[-1]["state"] == "blocked" and e.click.call_count == 15

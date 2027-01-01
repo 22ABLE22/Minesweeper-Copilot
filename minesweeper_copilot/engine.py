@@ -165,7 +165,10 @@ def _batch(frame, image, hwnd, cancel, auto_flag, read_tile, recheck=None):
                         frame.setdefault("skipped_open", []).append([r, c])
                         continue
                 if not same:
-                    raise RuntimeError(f"目标格异常变化，已停止本批操作（第 {r+1} 行、第 {c+1} 列）")
+                    # 只作废旧计划。run 的下一轮重新取像、推理，并检查棋盘进度。
+                    frame["refresh_at"] = [r, c]
+                    frame["message"] = f"第 {r+1} 行、第 {c+1} 列有变化，本轮剩余操作已取消"
+                    return
             windowing.require_target(region, hwnd)
             if cancel.is_set():
                 return
@@ -246,6 +249,8 @@ class Engine:
                 else:
                     try:
                         execute(frame, image, hwnd, cancel, auto_flag)
+                        if action == "run" and "refresh_at" in frame and not cancel.is_set():
+                            frame["message"] += "，正在重新分析棋盘"
                     except Exception as exc:
                         frame.update(state="blocked", message=f"已中止：{exc}")
             if command.get("record"):
