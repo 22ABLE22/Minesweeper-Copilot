@@ -29,9 +29,13 @@ hint() 的 info['contradictions'] 就是提示。
 - 棋盘识别有误（比如 6 被认成 4）时，约束之间会互相矛盾。这种情况
   solve_prob 仍然会给数，但结论不可信——hint() 返回的 info['contradictions']
   就是判断依据，autoplay.py 会在打印提示前先说一句「有 N 条约束互相矛盾」。
-- 单个分量解数超过 CAP_SOLS 时放弃（返回 None），不会给出错的概率。
+- 单个分量解数超过 CAP_SOLS 或枚举超时（SEARCH_TIME_LIMIT）时放弃（返回 None），
+  不会给出错的概率；forced_safe 改用布尔前沿 DP，只看可达性不看解数，不会因
+  解数过多而卡死。
 """
 import math
+import time
+from collections import deque
 
 import numpy as np
 
@@ -41,6 +45,11 @@ UNK, FLAG = -2, -1
 
 # 单个分量的解数上限。超过就放弃这一盘，宁可不说也不说错。
 CAP_SOLS = 2000000
+# 一次 solve_prob 里所有分量枚举的总时间上限（秒）与布尔 DP 的上限。
+# 原始 DFS 在复杂分量上节点数会爆炸，仅有解数上限拦不住（每解要 O(n) 记账）。
+SEARCH_TIME_LIMIT = 2.0
+DP_TIME_LIMIT = 2.0
+DP_MAX_STATES = 200000
 
 
 def neighbours(r, c, rows, cols):
@@ -121,11 +130,12 @@ def split_components(cons):
     return comps
 
 
-def enum_component(cells, cons, cids):
+def enum_component(cells, cons, cids, deadline=None):
     """枚举一个分量的全部一致解。
 
     返回 (dist, cellmine) 或 (None, None)。
     dist[k] = 用掉 k 颗雷的解法数；cellmine[j][k] = 格子 j 在 k 雷解里是雷的次数。
+    deadline 为 time.monotonic() 的时刻，超过就放弃（返回 None）；None 表示不限时。
     """
     n = len(cells)
     idx = {cell: i for i, cell in enumerate(cells)}
@@ -143,9 +153,13 @@ def enum_component(cells, cons, cids):
     assign = [0] * n
     dist = {}
     cellmine = [dict() for _ in range(n)]
-    state = {'sols': 0, 'overflow': False}
+    state = {'sols': 0, 'overflow': False, 'timeout': False, 'work': 0}
 
     def dfs(pos, used):
+        state['work'] += 1
+        if deadline is not None and (state['work'] & 255) == 0 and time.monotonic() > deadline:
+            state['timeout'] = True
+            return
         if pos == n:
             state['sols'] += 1
             if state['sols'] > CAP_SOLS:
@@ -174,11 +188,11 @@ def enum_component(cells, cons, cids):
             for li in touched:
                 need[li] += val
                 cnt[li] += 1
-            if state['overflow']:
+            if state['overflow'] or state['timeout']:
                 return
 
     dfs(0, 0)
-    if state['overflow'] or not dist:
+    if state['overflow'] or state['timeout'] or not dist:
         return None, None
     return dist, cellmine
 
@@ -210,6 +224,137 @@ def _logadd(a, b):
     if a < b:
         a, b = b, a
     return a + math.log1p(math.exp(b - a))
+
+
+def _frontier_safe(cells, cons, cids, deadline):
+    """布尔前沿 DP：返回 (必然安全格集合, 必然是雷格集合)，超时/超状态上限返回 (None, None)。
+
+    与 enum_component 判据完全等价（不依赖整盘雷数）：按变量顺序逐格决定是雷/不是雷，
+    F[i] = 前 i 格填完后，仍与已闭合约束相容的活跃约束状态集合；
+    B[i] = 从该状态出发还能走到底（存在完整一致解）的状态集合。
+    某格存在「是雷」的一致解则 can1 为真，存在「不是雷」的一致解则 can0 为真；
+    只有 can1 为假才是必然安全。带计数枚举解数会超上限，这里只跟踪可达性，
+    前沿状态数通常很小，复杂分量也能在秒级内给出同样的必然安全结论。
+    """
+    n = len(cells)
+    idx = {cell: i for i, cell in enumerate(cells)}
+    local = [([idx[x] for x in cons[ci][0]], cons[ci][1]) for ci in cids]
+    if any(not cs for cs, _ in local):
+        return None, None
+    adj = [set() for _ in range(n)]
+    for cs, _ in local:
+        for a in cs:
+            for b in cs:
+                if a != b:
+                    adj[a].add(b)
+    order = []
+    seen = [False] * n
+    for s in range(n):
+        if seen[s]:
+            continue
+        seen[s] = True
+        q = deque([s])
+        while q:
+            u = q.popleft()
+            order.append(u)
+            for w in sorted(adj[u]):
+                if not seen[w]:
+                    seen[w] = True
+                    q.append(w)
+    inv = {v: i for i, v in enumerate(order)}
+    loc = [(sorted(inv[i] for i in cs), nd) for cs, nd in local]
+    m = len(loc)
+    first = [cs[0] for cs, _ in loc]
+    last = [cs[-1] for cs, _ in loc]
+    occ = [[] for _ in range(n)]
+    for li, (cs, _) in enumerate(loc):
+        for p in cs:
+            occ[p].append(li)
+    if any(not o for o in occ):
+        return None, None
+    rem_after = []
+    for cs, _ in loc:
+        total = len(cs)
+        rem_after.append({p: total - k - 1 for k, p in enumerate(cs)})
+    active = [sorted(ci for ci in range(m) if first[ci] < i <= last[ci])
+              for i in range(n + 1)]
+    active_pos = [{ci: k for k, ci in enumerate(active[i])} for i in range(n + 1)]
+    trans = []
+    for i in range(n):
+        nxt_ids = active[i + 1]
+        cur_pos = active_pos[i]
+        touch = occ[i]
+
+        def trans_one(st, v, nxt_ids=nxt_ids, cur_pos=cur_pos, touch=touch, i=i):
+            newvals = {}
+            for ci in touch:
+                prior = st[cur_pos[ci]] if ci in cur_pos else loc[ci][1]
+                left = prior - v
+                rem = rem_after[ci][i]
+                if left < 0 or left > rem:
+                    return None
+                if last[ci] == i:
+                    if left != 0:
+                        return None
+                else:
+                    newvals[ci] = left
+            return tuple(newvals[ci] if ci in newvals else st[cur_pos[ci]]
+                         for ci in nxt_ids)
+
+        trans.append(trans_one)
+    F = [set()]
+    F[0].add(())
+    total_states = 1
+    for i in range(n):
+        if time.monotonic() > deadline:
+            return None, None
+        s = set()
+        tr = trans[i]
+        for st in F[i]:
+            for v in (0, 1):
+                t = tr(st, v)
+                if t is not None:
+                    s.add(t)
+        total_states += len(s)
+        if len(s) > DP_MAX_STATES or total_states > DP_MAX_STATES * 8:
+            return None, None
+        if not s:
+            # 没有任何可达状态 = 约束本身无解，交给调用方停手。
+            return None, None
+        F.append(s)
+    if () not in F[n]:
+        return None, None
+    B = [None] * (n + 1)
+    B[n] = {()}
+    for i in range(n - 1, -1, -1):
+        if time.monotonic() > deadline:
+            return None, None
+        Bi = set()
+        tr = trans[i]
+        for st in F[i]:
+            for v in (0, 1):
+                t = tr(st, v)
+                if t is not None and t in B[i + 1]:
+                    Bi.add(st)
+                    break
+        B[i] = Bi
+    can1 = [False] * n
+    can0 = [False] * n
+    for j in range(n):
+        if time.monotonic() > deadline:
+            return None, None
+        tr = trans[j]
+        for st in F[j]:
+            for v in (0, 1):
+                t = tr(st, v)
+                if t is not None and t in B[j + 1]:
+                    if v:
+                        can1[j] = True
+                    else:
+                        can0[j] = True
+    safe = set(order[j] for j in range(n) if not can1[j])
+    mine = set(order[j] for j in range(n) if not can0[j])
+    return safe, mine
 
 
 def forced_safe(board):
@@ -245,13 +390,13 @@ def forced_safe(board):
                         safe.add((r, c))
     if not cons:
         return safe  # 一条约束都没有，只剩「挨着 0」这一条结论
+    deadline = time.monotonic() + DP_TIME_LIMIT
     for cells, cids in split_components(cons):
-        dist, cellmine = enum_component(cells, cons, cids)
-        if dist is None:
+        comp_safe, _ = _frontier_safe(cells, cons, cids, deadline)
+        if comp_safe is None:
             return None
-        for j, cell in enumerate(cells):
-            if not cellmine[j]:
-                safe.add(cell)
+        for j in comp_safe:
+            safe.add(cells[j])
     return safe
 
 
@@ -315,9 +460,12 @@ def solve_prob(board, total_mines=None, info=None):
 
     comps = split_components(cons)
     parts = []
+    deadline = time.monotonic() + SEARCH_TIME_LIMIT
     for cells, cids in comps:
-        dist, cellmine = enum_component(cells, cons, cids)
+        dist, cellmine = enum_component(cells, cons, cids, deadline=deadline)
         if dist is None:
+            if info is not None:
+                info['reason'] = 'too_hard'
             return None
         parts.append((cells, dist, cellmine))
 

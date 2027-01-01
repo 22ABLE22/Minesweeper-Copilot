@@ -10,6 +10,17 @@ import ctypes
 
 GAME_WINDOW_KEYWORDS = ('扫雷', 'minesweeper')
 
+# 浏览器进程名。扫雷网页的窗口标题里带「扫雷 / Minesweeper」，但助手对话
+# 窗口的标题也可能带「扫雷」二字（比如本工具正在讨论扫雷）；只按标题枚举
+# 会误把助手窗口当成游戏。因此优先选择浏览器进程的窗口，找不到浏览器
+# 再回退到任意标题命中的可见窗口（覆盖桌面版扫雷程序）。
+BROWSER_PROCESSES = (
+    'msedge.exe', 'chrome.exe', 'firefox.exe', 'iexplore.exe',
+    'brave.exe', 'opera.exe', 'vivaldi.exe', '360se.exe',
+    '360chrome.exe', 'qqbrowser.exe', 'sogouexplorer.exe',
+    'ucbrowser.exe', 'quark.exe', 'seamonkey.exe',
+)
+
 
 def _win32():
     """取 ctypes（仅 Windows 有用）；其它平台返回 None，让窗口相关的功能自动跳过。"""
@@ -36,8 +47,32 @@ def foreground_window():
         return None
 
 
+def _process_name(api, pid):
+    """取进程可执行文件名（小写）；取不到返回 None。"""
+    try:
+        k = api.windll.kernel32
+        k.OpenProcess.restype = api.wintypes.HANDLE
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            buf = api.create_unicode_buffer(1024)
+            size = api.wintypes.DWORD(1024)
+            if k.QueryFullProcessImageNameW(h, 0, buf, api.byref(size)):
+                return buf.value.replace('\\', '/').rsplit('/', 1)[-1].lower()
+            return None
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return None
+
+
 def game_window():
-    """标题命中 GAME_WINDOW_KEYWORDS 的可见窗口，返回 (句柄, 标题)；没有则 (None, None)。"""
+    """标题命中 GAME_WINDOW_KEYWORDS 的可见窗口，返回 (句柄, 标题)；没有则 (None, None)。
+
+    命中多个窗口时优先返回浏览器进程的窗口，避免把标题里恰好带「扫雷」的
+    助手窗口误当成游戏。
+    """
     api = _win32()
     if api is None:
         return None, None
@@ -55,11 +90,18 @@ def game_window():
             u.GetWindowTextW(h, buf, n + 1)
             if any(k.lower() in buf.value.lower() for k in GAME_WINDOW_KEYWORDS):
                 found.append((h, buf.value))
-                return False
             return True
 
         u.EnumWindows(proto(cb), 0)
-        return found[0] if found else (None, None)
+        if not found:
+            return None, None
+        for h, title in found:
+            pid = api.wintypes.DWORD()
+            u.GetWindowThreadProcessId(h, api.byref(pid))
+            name = _process_name(api, pid.value)
+            if name in BROWSER_PROCESSES:
+                return h, title
+        return found[0]
     except Exception:
         return None, None
 
@@ -79,7 +121,10 @@ def activate_game_window():
     if u.GetForegroundWindow() == h:
         return title, True
     try:
-        u.ShowWindow(h, 9)  # SW_RESTORE：最小化的窗口先还原
+        # 只在最小化时还原。对最大化窗口调用 SW_RESTORE 会把它取消最大化，
+        # 改变游戏页面大小和棋盘坐标，之前的标定就作废了。
+        if u.IsIconic(h):
+            u.ShowWindow(h, 9)  # SW_RESTORE
         u.SetForegroundWindow(h)
     except Exception:
         pass
