@@ -77,6 +77,44 @@ def recognize(model, cells):
     return board, top[:, 1].reshape(shape), (top[:, 1] - top[:, 0]).reshape(shape)
 
 
+def inspect_cells(model, cells, verify):
+    """同帧按尺寸和完整 RGB 字节去重，不跨帧缓存，不近似合并。"""
+    rows, cols = len(cells), len(cells[0])
+    if rows * cols < 32:
+        board, confidence, gap = recognize(model, cells)
+        issues = verify_by_color(board, cells, verify)
+        bad, _ = board_anomalies(board, cells)
+        return board, confidence, gap, {(r,c) for r,c,*_ in issues}, bad, board.size
+    indices, unique, order = {}, [], []
+    for line in cells:
+        for cell in line:
+            key = (cell.size, cell.tobytes())
+            index = indices.setdefault(key, len(unique))
+            if index == len(unique):
+                unique.append(cell)
+            order.append(index)
+    index_map = np.asarray(order).reshape(rows, cols)
+    labels, confidence, gap = recognize(model, [unique])
+    issues = verify_by_color(labels, [unique], verify)
+    mask = np.zeros(len(unique), dtype=bool)
+    for _, i, *_ in issues:
+        mask[i] = True
+    conflicts = set(zip(*np.where(mask[index_map])))
+    # 异常率仍按原始格数加权，而非按不同图样计数。
+    weights = np.bincount(order)
+    bad = sum(int(weights[i]) for i, cell in enumerate(unique)
+              if board_anomalies(None, [[cell]])[0])
+    return (labels[0][index_map], confidence[0][index_map], gap[0][index_map],
+            conflicts, bad, len(unique))
+
+
+def looks_open(tile):
+    """只允许跳过经典灰底、失去凸边的已展开格；不据此产生点击。"""
+    a = np.asarray(tile)
+    grey = np.all((a >= 175) & (a <= 209), axis=2)
+    return grey.mean() > .45 and relief(tile) < RELIEF_UP and (a.min(axis=2) > 240).mean() < .06
+
+
 def find_boom(board):
     """返回爆炸的红雷坐标列表（棋盘第几行第几列，0 基数）。"""
     hits = np.argwhere(board == BOOM_CLASS)

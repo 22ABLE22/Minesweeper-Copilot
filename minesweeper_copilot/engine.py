@@ -36,15 +36,15 @@ def analyze(model, image, cfg, total=None, hints=True):
     """只分析传入的棋盘图；可用离线固定样本测试，不会移动鼠标。"""
     start = time.perf_counter()
     cells = vision.split_cells(image, cfg["ROWS"], cfg["COLS"])
-    board, confidence, gap = vision.recognize(model, cells)
+    board, confidence, gap, conflicts, bad, unique = vision.inspect_cells(
+        model, cells, cfg["VERIFY_BY_COLOR"])
     # 凸起空格的 softmax 通常仅 0.73~0.89，另有像素起伏复核。
     threshold = np.where(board == -2, 0.70, 0.90)
     weak = (confidence < threshold) | (gap < 0.25)
-    conflicts = set(zip(*np.where(weak)))
-    conflicts.update((r, c) for r, c, *_ in vision.verify_by_color(board, cells, cfg["VERIFY_BY_COLOR"]))
-    bad, count = vision.board_anomalies(board, cells)
+    conflicts.update(zip(*np.where(weak)))
+    count = board.size
     now = time.perf_counter()
-    frame = dict(type="frame", board=board.tolist(), region=list(cfg["BG_REGION"]),
+    frame = dict(type="frame", unique_tiles=unique, board=board.tolist(), region=list(cfg["BG_REGION"]),
                  safe=[], mines=[], conflicts=coordinates(conflicts), recommended=[],
                  confidence=confidence.round(5).tolist(), min_margin=float(gap.min()),
                  recognition_ms=round((now-start)*1000, 1), probabilities=None, actions=[],
@@ -112,11 +112,32 @@ def execute(frame, image, hwnd, cancel, auto_flag):
     """仅消费本轮内存中的证明。动作前再次核对窗口、原图及目标格。"""
     if frame["state"] != "ready" or cancel.is_set():
         return
-    x, y, w, h = region = tuple(frame["region"])
-    rows, cols = len(frame["board"]), len(frame["board"][0])
+    region = tuple(frame["region"])
     windowing.require_target(region, hwnd)
     if ImageChops.difference(image, capture(region)).getbbox():
         raise RuntimeError("识别期间棋盘变化，已取消本轮")
+    from contextlib import ExitStack
+    from PIL import Image
+
+    with ExitStack() as stack:
+        screen = None
+
+        def read_tile(box):
+            nonlocal screen
+            if screen is None:
+                from mss.windows import MSS
+                screen = stack.enter_context(MSS())
+            tx, ty, tw, th = box
+            shot = screen.grab((tx, ty, tx+tw, ty+th))
+            return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
+        _batch(frame, image, hwnd, cancel, auto_flag, read_tile)
+
+
+def _batch(frame, image, hwnd, cancel, auto_flag, read_tile):
+    x, y, w, h = region = tuple(frame["region"])
+    rows, cols = len(frame["board"]), len(frame["board"][0])
+    opened = False
     # 先标旗再打开，避免展开空白格后误点已经翻开的数字。
     for right, targets in ((True, [] if auto_flag else frame["mines"]), (False, frame["safe"])):
         for r, c in targets:
@@ -125,14 +146,19 @@ def execute(frame, image, hwnd, cancel, auto_flag):
             left, top = c*w//cols, r*h//rows
             cw, ch = (c+1)*w//cols-left, (r+1)*h//rows-top
             if frame["actions"]:
-                tile = capture((x+left, y+top, cw, ch))
-                if ImageChops.difference(tile, image.crop((left, top, left+cw, top+ch))).getbbox():
-                    return  # 上一个动作改变了这个格子，下一轮重新识别
+                tile = read_tile((x+left, y+top, cw, ch))
+                original = image.crop((left, top, left+cw, top+ch))
+                if ImageChops.difference(tile, original).getbbox():
+                    if not right and opened and vision.looks_open(tile):
+                        frame.setdefault("skipped_open", []).append([r, c])
+                        continue
+                    raise RuntimeError("目标格异常变化，已停止本批操作")
             windowing.require_target(region, hwnd)
             if cancel.is_set():
                 return
             click(x+left+cw//2, y+top+ch//2, right)
             frame["actions"].append(["flag" if right else "open", r, c])
+            opened = opened or not right
             if cancel.wait(0.025):
                 return
 
@@ -214,6 +240,8 @@ class Engine:
                 save_record(frame, image)
             if frame["actions"]:
                 frame["message"] += f" · 已发送 {len(frame['actions'])} 次操作"
+            if frame.get("skipped_open"):
+                frame["message"] += f" · 跳过 {len(frame['skipped_open'])} 个已展开格"
             emit(frame)
             if frame["state"] == "conflict" and action != "analyze" and retries < 2:
                 retries += 1

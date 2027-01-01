@@ -20,4 +20,5 @@ screen*.png
 /release_stage/
 /release/
 .pytest_cache/
+/.dsh-ops/
 config.json
