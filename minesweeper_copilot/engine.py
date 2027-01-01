@@ -131,10 +131,10 @@ def execute(frame, image, hwnd, cancel, auto_flag):
             shot = screen.grab((tx, ty, tx+tw, ty+th))
             return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
-        _batch(frame, image, hwnd, cancel, auto_flag, read_tile)
+        _batch(frame, image, hwnd, cancel, auto_flag, read_tile, recheck=capture)
 
 
-def _batch(frame, image, hwnd, cancel, auto_flag, read_tile):
+def _batch(frame, image, hwnd, cancel, auto_flag, read_tile, recheck=None):
     x, y, w, h = region = tuple(frame["region"])
     rows, cols = len(frame["board"]), len(frame["board"][0])
     opened = False
@@ -146,13 +146,26 @@ def _batch(frame, image, hwnd, cancel, auto_flag, read_tile):
             left, top = c*w//cols, r*h//rows
             cw, ch = (c+1)*w//cols-left, (r+1)*h//rows-top
             if frame["actions"]:
-                tile = read_tile((x+left, y+top, cw, ch))
+                box = (x+left, y+top, cw, ch)
                 original = image.crop((left, top, left+cw, top+ch))
-                if ImageChops.difference(tile, original).getbbox():
-                    if not right and opened and vision.looks_open(tile):
+                tile = read_tile(box)
+                same = vision.same_covered_tile(original, tile)
+                can_skip = opened and not right
+                if not same and can_skip and vision.looks_open(tile):
+                    frame.setdefault("skipped_open", []).append([r, c])
+                    continue
+                if not same and recheck is not None:
+                    # 疑似异常时等一帧，再用首帧后端排除瞬时重绘或取像差异。
+                    if cancel.wait(0.035):
+                        return
+                    windowing.require_target(region, hwnd)
+                    tile = recheck(box)
+                    same = vision.same_covered_tile(original, tile)
+                    if not same and can_skip and vision.looks_open(tile):
                         frame.setdefault("skipped_open", []).append([r, c])
                         continue
-                    raise RuntimeError("目标格异常变化，已停止本批操作")
+                if not same:
+                    raise RuntimeError(f"目标格异常变化，已停止本批操作（第 {r+1} 行、第 {c+1} 列）")
             windowing.require_target(region, hwnd)
             if cancel.is_set():
                 return

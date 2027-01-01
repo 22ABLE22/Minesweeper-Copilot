@@ -108,6 +108,25 @@ def inspect_cells(model, cells, verify):
             conflicts, bad, len(unique))
 
 
+def same_covered_tile(original, tile):
+    """允许分格取整带入的邻格灰边变化；格内、凸边和色彩仍须复核。"""
+    if tile.size != original.size:
+        return False
+    a, b = np.asarray(original), np.asarray(tile)
+    margin = max(1, min(tile.size) // 8)
+    changed = np.any(a != b, axis=2)
+    if not changed.any():
+        return True
+    if changed[margin:-margin, margin:-margin].any():
+        return False
+    for pixels in (a[changed], b[changed]):
+        if pixels.min() < 110 or np.ptp(pixels, axis=1).max() > 3:
+            return False
+    # 翻开的空白格也可能与原图中心完全相同，不能仅比中心。
+    return (relief(original) >= RELIEF_UP and relief(tile) >= RELIEF_UP
+            and (b.min(axis=2) > 240).mean() >= .06)
+
+
 def looks_open(tile):
     """只允许跳过经典灰底、失去凸边的已展开格；不据此产生点击。"""
     a = np.asarray(tile)
